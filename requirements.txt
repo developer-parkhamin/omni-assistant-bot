@@ -1,0 +1,38 @@
+# Core Web & Async Runtime
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+httpx>=0.28.0
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+PyYAML>=6.0.2
+python-multipart>=0.0.20
+
+# Google Gemini API (Official Latest SDK - Interactions API)
+google-genai>=3.8.0
+
+# Messengers
+python-telegram-bot>=21.9
+line-bot-sdk>=3.14.0
+
+# Database (SQLite default, PostgreSQL ready)
+sqlalchemy[asyncio]>=2.0.36
+aiosqlite>=0.20.0
+asyncpg>=0.30.0
+
+# Scheduler & Resilience
+apscheduler>=3.10.4
+tenacity>=9.0.0
+
+# Utilities for 50 Modular Features
+psutil>=6.1.0
+docker>=7.1.0
+beautifulsoup4>=4.12.3
+youtube-transcript-api>=0.6.3
+pypdf>=5.1.0
+openpyxl>=3.1.5
+wakeonlan>=3.1.0
+python-dotenv>=1.0.1
+
+# Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0

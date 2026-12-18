@@ -1,0 +1,63 @@
+# 50 Modular Features Toggle & Plugin Configuration
+# Set enabled: true / false to activate or deactivate any feature without code edits.
+
+plugins:
+  # [1~10: Finance, Ledger & Payments]
+  f01_multi_currency_fx: { enabled: true, base_currency: "KRW" }
+  f02_receipt_item_split: { enabled: true }
+  f03_sms_payment_webhook: { enabled: false }
+  f04_category_budget_alerts: { enabled: true, warn_pct: 80, limit_pct: 100 }
+  f05_subscription_d3_alert: { enabled: true, days_before: 3 }
+  f06_periodic_expense_reports: { enabled: true, daily_hour: 22 }
+  f07_fixed_vs_variable_feedback: { enabled: true }
+  f08_dutch_pay_receivables: { enabled: true }
+  f09_savings_goal_progress: { enabled: true }
+  f10_expense_csv_excel_export: { enabled: true }
+
+  # [11~20: CallKeeper, Contacts & Communication]
+  f11_callkeeper_whitelist_blacklist: { enabled: true }
+  f12_time_based_auto_reply_mode: { enabled: true, sleep_hours: [23, 7], work_hours: [9, 18] }
+  f13_spam_phishing_ai_guard: { enabled: true }
+  f14_contact_history_summary: { enabled: true }
+  f15_followup_contact_reminder: { enabled: true }
+  f16_birthday_anniversary_alert: { enabled: true }
+  f17_multilingual_translate_reply: { enabled: true, languages: ["ko", "en", "th"] }
+  f18_voice_note_stt_summary: { enabled: true }
+  f19_long_text_3line_action_summary: { enabled: true }
+  f20_missed_call_escalation: { enabled: true, escalate_after_minutes: 30 }
+
+  # [21~30: Personal Assistant, Schedule & Productivity]
+  f21_calendar_nlp_sync: { enabled: true }
+  f22_morning_briefing: { enabled: true, hour: 7, minute: 30 }
+  f23_evening_retrospective: { enabled: true, hour: 22, minute: 30 }
+  f24_habit_tracker_streak: { enabled: true }
+  f25_pomodoro_focus_mode: { enabled: true, default_minutes: 25 }
+  f26_quick_memo_ai_tagging: { enabled: true }
+  f27_url_summary_bookmark: { enabled: true }
+  f28_youtube_transcript_summary: { enabled: true }
+  f29_todo_ai_prioritizer: { enabled: true }
+  f30_dday_counter: { enabled: true }
+
+  # [31~40: Server, Dev & Automation Monitoring]
+  f31_homeserver_system_stats: { enabled: true }
+  f32_docker_container_monitor: { enabled: true, auto_restart: false }
+  f33_website_api_healthcheck: { enabled: true, interval_minutes: 5 }
+  f34_ssl_cert_expiry_alert: { enabled: true, days_before: 14 }
+  f35_github_vercel_deploy_webhook: { enabled: true }
+  f36_gemini_usage_cost_monitor: { enabled: true }
+  f37_bot_log_viewer: { enabled: true, default_lines: 50 }
+  f38_scheduled_db_backup: { enabled: true, hour: 3, minute: 0 }
+  f39_wake_on_lan: { enabled: true }
+  f40_urgent_keyword_alert_router: { enabled: true, keywords: ["에러", "장애", "결제실패", "긴급", "주문", "ERROR", "CRITICAL"] }
+
+  # [41~50: Lifestyle, Learning & AI Utilities]
+  f41_weather_umbrella_alert: { enabled: true }
+  f42_price_fx_target_alert: { enabled: true }
+  f43_daily_language_quiz: { enabled: true, hour: 9, minute: 0 }
+  f44_writing_polisher_drafts: { enabled: true }
+  f45_pdf_doc_qa_summary: { enabled: true }
+  f46_image_ocr_translate: { enabled: true }
+  f47_diet_workout_calorie_log: { enabled: true }
+  f48_health_routine_reminders: { enabled: true, water_interval_hours: 2, caffeine_cutoff_hour: 15 }
+  f49_weekly_monthly_ai_insights: { enabled: true }
+  f50_owner_lock_status_dashboard: { enabled: true }

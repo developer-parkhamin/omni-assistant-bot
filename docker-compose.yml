@@ -1,0 +1,40 @@
+services:
+  omni-bot:
+    build: .
+    container_name: omni-assistant-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+      # Optional: Mount Docker socket for Feature #32 (Docker container monitor/restart)
+      # - /var/run/docker.sock:/var/run/docker.sock
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # Optional: Uncomment to switch from SQLite to PostgreSQL
+  # postgres:
+  #   image: postgres:16-alpine
+  #   container_name: omni-postgres
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_USER: omni
+  #     POSTGRES_PASSWORD: strongpassword
+  #     POSTGRES_DB: omni_bot
+  #   volumes:
+  #     - pgdata:/var/lib/postgresql/data
+
+# volumes:
+#   pgdata:
