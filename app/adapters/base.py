@@ -29,11 +29,14 @@ class UnifiedMessage:
 
 @dataclass
 class UnifiedReply:
-    """Platform-agnostic outgoing response with optional interactive buttons or file."""
+    """Platform-agnostic outgoing response with optional interactive buttons, photo, or file."""
 
     text: str
     buttons: list[ActionButton] = field(default_factory=list)
     file_path: Optional[str] = None
+    photo_path: Optional[str] = None
+    coupon_timer_id: Optional[int] = None
+    coupon_timer_title: Optional[str] = None
 
 
 class MessengerAdapter(ABC):

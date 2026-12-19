@@ -4,10 +4,10 @@ import logging
 import re
 
 from app.adapters.base import ActionButton, UnifiedMessage, UnifiedReply
-from app.ai.gemini_client import gemini_service
+from app.ai.gemini_client import format_gemini_error_ko, gemini_service
 from app.core.agent import run_gemini_agent
 from app.core.callkeeper import analyze_callkeeper_image, handle_callkeeper_callback
-from app.core.coupons import analyze_coupon_image
+from app.core.coupons import analyze_coupon_image, handle_coupon_callback
 from app.core.ledger import analyze_receipt_image
 from app.database.models import ConversationLog
 from app.database.session import AsyncSessionLocal
@@ -64,8 +64,10 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
         return UnifiedReply(text="🔒 박하민 AI 비서는 관리자 전용입니다.")
 
     try:
-        # 1. Minimal callbacks (ONLY phone country pick & CallKeeper screenshot actions)
+        # 1. Minimal callbacks (coupon check, phone country pick, CallKeeper screenshot actions)
         if msg.callback_data:
+            if msg.callback_data.startswith("cp:"):
+                return await handle_coupon_callback(msg.callback_data)
             if msg.callback_data.startswith("ck:"):
                 return await handle_callkeeper_callback(msg.callback_data)
             if msg.callback_data.startswith("phone:"):
@@ -134,8 +136,8 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
 
     except Exception as exc:  # noqa: BLE001
         logger.exception("Unhandled error in route_message: %s", exc)
-        await send_critical_telegram_alert("메시지 처리 오류", f"platform={msg.platform}\nerr={exc}")
-        return UnifiedReply(text=f"⚠️ 처리 중 오류가 발생했습니다: {type(exc).__name__}")
+        friendly = format_gemini_error_ko(exc)
+        return UnifiedReply(text=friendly)
 
 
 async def _handle_image(msg: UnifiedMessage) -> UnifiedReply:

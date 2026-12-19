@@ -232,3 +232,36 @@ class GeminiService:
 
 
 gemini_service = GeminiService()
+
+
+def format_gemini_error_ko(exc: Exception) -> str:
+    """Translate Gemini API errors into clear, human-friendly Korean explanations."""
+    raw = str(exc).lower()
+    if "429" in raw or "resource_exhausted" in raw or "rate" in raw or "quota" in raw:
+        if any(k in raw for k in ("per day", "daily", "rpd", "day", "billing", "exceeded your current quota")):
+            return (
+                "🚫 [Gemini 일일/전체 한도 초과]\n"
+                "무료 API 일일 사용량(RPD) 또는 할당량을 모두 사용했습니다.\n"
+                "내일 자동 초기화되거나, Google AI Studio에서 새 API 키/결제를 연결하시면 바로 다시 됩니다."
+            )
+        return (
+            "⏳ [Gemini 분당 요청 제한(RPM) 초과]\n"
+            "짧은 시간에 요청이 몰려 잠깐 제한에 걸렸습니다.\n"
+            "30초~1분만 기다렸다가 다시 보내주시면 바로 정상 응답합니다!"
+        )
+    if "503" in raw or "500" in raw or "unavailable" in raw or "overloaded" in raw:
+        return (
+            "☁️ [Google Gemini 서버 일시 혼잡(503)]\n"
+            "구글 AI 서버가 잠깐 바쁜 상태입니다. 10초 뒤 다시 보내주세요!"
+        )
+    if "401" in raw or "403" in raw or "api key" in raw or "permission" in raw:
+        return (
+            "🔑 [Gemini API 키 인증 오류]\n"
+            "API 키가 잘못되었거나 권한이 없습니다. Railway의 GEMINI_API_KEY를 확인해 주세요."
+        )
+    if "timeout" in raw or "timed out" in raw:
+        return (
+            "⏱️ [AI 응답 시간 초과]\n"
+            "네트워크/AI 응답이 지연되었습니다. 한 번 더 보내주시면 바로 처리해 드릴게요!"
+        )
+    return f"⚠️ [AI 처리 중 일시적 오류]\n잠시 후 다시 시도해 주세요. ({type(exc).__name__})"

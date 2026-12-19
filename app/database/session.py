@@ -53,6 +53,16 @@ async def init_db() -> None:
                 await conn.execute(
                     text("ALTER TABLE subscriptions ADD COLUMN skip_weekends BOOLEAN DEFAULT 0")
                 )
+            res2 = await conn.execute(text("PRAGMA table_info(trials_coupons)"))
+            cols2 = {row[1] for row in res2.fetchall()}
+            if "price_krw" not in cols2:
+                await conn.execute(
+                    text("ALTER TABLE trials_coupons ADD COLUMN price_krw FLOAT DEFAULT 0")
+                )
+            if "image_path" not in cols2:
+                await conn.execute(
+                    text("ALTER TABLE trials_coupons ADD COLUMN image_path VARCHAR(300)")
+                )
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:

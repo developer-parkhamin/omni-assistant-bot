@@ -118,7 +118,7 @@ class FlightWatch(Base):
 
 
 class TrialCoupon(Base):
-    """Free trials (해지 알림) & Gifticons/Coupons (유효기간 알림)."""
+    """Free trials (해지 알림) & Gifticons/Coupons (유효기간 알림 + 이미지/가격 저장)."""
 
     __tablename__ = "trials_coupons"
 
@@ -126,8 +126,10 @@ class TrialCoupon(Base):
     kind: Mapped[str] = mapped_column(String(20), default="coupon")  # trial / coupon
     brand: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     title: Mapped[str] = mapped_column(String(200))
+    price_krw: Mapped[float] = mapped_column(Float, default=0.0)
     expires_on: Mapped[date] = mapped_column(Date, index=True)
     code: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    image_path: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 

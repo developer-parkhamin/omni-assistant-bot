@@ -110,7 +110,18 @@ class TelegramAdapter(MessengerAdapter):
             # Remove any previously shown bottom keyboard for clean natural-language chat
             markup = ReplyKeyboardRemove()
 
-        if reply.file_path:
+        if reply.photo_path:
+            try:
+                with open(reply.photo_path, "rb") as f:
+                    await self.app.bot.send_photo(
+                        chat_id=int(chat_id),
+                        photo=f,
+                        caption=reply.text[:1000],
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("send_photo failed (%s); falling back to text.", exc)
+                await self.app.bot.send_message(chat_id=int(chat_id), text=reply.text[:4096])
+        elif reply.file_path:
             with open(reply.file_path, "rb") as f:
                 await self.app.bot.send_document(
                     chat_id=int(chat_id),
@@ -123,6 +134,34 @@ class TelegramAdapter(MessengerAdapter):
                 chat_id=int(chat_id),
                 text=reply.text[:4096],
                 reply_markup=markup,
+            )
+
+        # Start 240s interactive usage countdown message if a coupon was dispensed
+        if reply.coupon_timer_id:
+            from app.core.coupons import build_coupon_check_text, start_coupon_countdown_timer
+
+            title = reply.coupon_timer_title or "쿠폰"
+            timer_markup = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton("✅ 사용 완료 (썼어요!)", callback_data=f"cp:used:{reply.coupon_timer_id}"),
+                        InlineKeyboardButton("❌ 안 썼어요 (보관)", callback_data=f"cp:keep:{reply.coupon_timer_id}"),
+                    ]
+                ]
+            )
+            sent_msg = await self.app.bot.send_message(
+                chat_id=int(chat_id),
+                text=build_coupon_check_text(title, 240, 240),
+                reply_markup=timer_markup,
+            )
+            await start_coupon_countdown_timer(
+                bot=self.app.bot,
+                chat_id=int(chat_id),
+                message_id=sent_msg.message_id,
+                coupon_id=reply.coupon_timer_id,
+                title=title,
+                total_seconds=240,
+                step_seconds=5,
             )
 
     async def _dispatch(self, msg: UnifiedMessage) -> None:

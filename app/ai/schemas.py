@@ -80,6 +80,7 @@ class CouponExtraction(BaseModel):
     )
     brand: Optional[str] = Field(default=None, description="Brand name (e.g. 메가커피, 스타벅스, 배민).")
     title: Optional[str] = Field(default=None, description="Item or coupon name (e.g. 아이스 아메리카노).")
+    price_krw: float = Field(default=0.0, description="Printed face value or estimated Korean retail price in KRW (e.g. 2000 for Mega Coffee Americano, 4500 for Starbucks).")
     expires_on: Optional[str] = Field(default=None, description="Expiry date YYYY-MM-DD.")
     code: Optional[str] = Field(default=None, description="Barcode or coupon number if visible.")
 

@@ -15,6 +15,7 @@ from app.ai.gemini_client import gemini_service
 from app.ai.schemas import LedgerItem
 from app.config import get_settings
 from app.core.calendar_sync import sync_event_to_google_calendar
+from app.core.coupons import find_best_coupon
 from app.core.ledger import convert_to_krw, save_ledger_items
 from app.database.models import (
     CalendarEvent,
@@ -194,6 +195,18 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": "get_best_coupon",
+        "description": "사용자가 '메가커피 쿠폰 줘', '5000원짜리 살 건데 쿠폰 줘'처럼 쓸 쿠폰을 달라고 할 때 유효기간이 가장 짧고 가격 조건에 가장 최적인 미사용 기프티콘을 찾아 실제 사진과 함께 전송합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "brand": {"type": "string", "description": "브랜드 또는 메뉴명 (예: 메가커피, 스타벅스). 생략 가능"},
+                "target_price_krw": {"type": "number", "description": "구매할 메뉴 가격(원). 비싼 메뉴면 그에 맞는 고가 기프티콘을 우선 매칭"},
+            },
+        },
+    },
+    {
+        "type": "function",
         "name": "get_exchange_rates",
         "description": "실시간 주요 환율(USD, THB, JPY -> KRW)을 조회하거나 특정 외화 금액을 원화로 환산합니다.",
         "parameters": {
@@ -207,7 +220,7 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
 ]
 
 
-async def _execute_tool(name: str, args: dict[str, Any], platform: str) -> str:
+async def _execute_tool(name: str, args: dict[str, Any], platform: str, side_effects: dict[str, Any]) -> str:
     today = date.today()
     tz = ZoneInfo(get_settings().default_timezone)
     now = datetime.now(tz)
@@ -436,6 +449,31 @@ async def _execute_tool(name: str, args: dict[str, Any], platform: str) -> str:
             await session.commit()
         return json.dumps({"completed": [r.title for r in matched]}, ensure_ascii=False)
 
+    if name == "get_best_coupon":
+        brand = args.get("brand")
+        target_price = float(args.get("target_price_krw") or 0)
+        coupon = await find_best_coupon(brand=brand, target_price_krw=target_price)
+        if not coupon:
+            return json.dumps({"found": False, "message": "조건에 맞는 미사용 쿠폰이 없습니다."}, ensure_ascii=False)
+        side_effects["photo_path"] = coupon.image_path
+        side_effects["coupon_timer_id"] = coupon.id
+        side_effects["coupon_timer_title"] = coupon.title
+        dday = (coupon.expires_on - today).days
+        return json.dumps(
+            {
+                "found": True,
+                "id": coupon.id,
+                "title": coupon.title,
+                "brand": coupon.brand,
+                "price_krw": coupon.price_krw,
+                "expires_on": coupon.expires_on.isoformat(),
+                "dday": dday,
+                "code": coupon.code,
+                "photo_attached": bool(coupon.image_path),
+            },
+            ensure_ascii=False,
+        )
+
     if name == "get_exchange_rates":
         if args.get("amount") and args.get("currency"):
             amt = float(args["amount"])
@@ -475,6 +513,7 @@ async def run_gemini_agent(user_text: str, platform: str) -> UnifiedReply:
     await gemini_service._log_usage(model, interaction)
 
     # Multi-step tool execution loop (up to 4 tool rounds)
+    side_effects: dict[str, Any] = {}
     for _ in range(4):
         fn_calls = [s for s in (getattr(interaction, "steps", None) or []) if getattr(s, "type", None) == "function_call"]
         if not fn_calls:
@@ -486,7 +525,7 @@ async def run_gemini_agent(user_text: str, platform: str) -> UnifiedReply:
             fn_args = fc.arguments or {}
             logger.info("Agent tool call: %s(%s)", fn_name, fn_args)
             try:
-                res_str = await _execute_tool(fn_name, fn_args, platform)
+                res_str = await _execute_tool(fn_name, fn_args, platform, side_effects)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Tool %s failed: %s", fn_name, exc)
                 res_str = json.dumps({"error": str(exc)}, ensure_ascii=False)
@@ -511,4 +550,9 @@ async def run_gemini_agent(user_text: str, platform: str) -> UnifiedReply:
         await gemini_service._log_usage(model, interaction)
 
     reply_text = (interaction.output_text or "").strip() or "요청을 처리했습니다!"
-    return UnifiedReply(text=reply_text)
+    return UnifiedReply(
+        text=reply_text,
+        photo_path=side_effects.get("photo_path"),
+        coupon_timer_id=side_effects.get("coupon_timer_id"),
+        coupon_timer_title=side_effects.get("coupon_timer_title"),
+    )
