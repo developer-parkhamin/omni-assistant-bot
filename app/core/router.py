@@ -97,6 +97,36 @@ async def _handle_natural_subscription(text: str) -> UnifiedReply:
     )
 
 
+async def _handle_natural_subscription_cancel(text: str, target_name: str | None = None) -> UnifiedReply:
+    async with AsyncSessionLocal() as session:
+        subs = (await session.execute(select(Subscription).where(Subscription.active.is_(True)))).scalars().all()
+        if not subs:
+            return UnifiedReply(text="📭 현재 등록된 활성 구독이 없습니다.")
+
+        query = (target_name or text).lower()
+        matched = [s for s in subs if s.name.lower() in query or (target_name and target_name.lower() in s.name.lower())]
+
+        if not matched:
+            lines = [f"• {s.name}: {s.amount:,.2f} {s.currency} (매월 {s.billing_day}일)" for s in subs]
+            return UnifiedReply(
+                text=(
+                    "어떤 구독을 취소할지 정확히 찾지 못했습니다.\n"
+                    "아래 목록 중 이름을 포함해 말씀해 주세요 (예: `넷플릭스 구독 취소`):\n\n"
+                    + "\n".join(lines)
+                )
+            )
+
+        cancelled_lines = []
+        for s in matched:
+            s.active = False
+            cancelled_lines.append(f"• {s.name} ({s.amount:,.2f} {s.currency}, 매월 {s.billing_day}일)")
+        await session.commit()
+
+    return UnifiedReply(
+        text="🗑️ [구독 취소 완료]\n" + "\n".join(cancelled_lines) + "\n\n앞으로 해당 구독 결제 알림은 발송되지 않습니다."
+    )
+
+
 async def _handle_natural_flight(text: str) -> UnifiedReply:
     today_iso = date.today().isoformat()
     req = await gemini_service.generate_structured(
@@ -224,6 +254,7 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                 "- todo_add: 할 일/예약/미팅/일정 등록 (예: 내일 3시 치과)\n"
                 "- todo_list: 남은 할 일 목록 조회\n"
                 "- sub_add: 정기 구독 등록 (예: 넷플릭스 매월 15일)\n"
+                "- sub_cancel: 구독 취소/해지/삭제 (예: 넷플릭스 구독 취소, ChatGPT 해지). target_name에 서비스명 추출\n"
                 "- sub_list: 구독 목록 조회\n"
                 "- flight_request: 항공편/비행기 가격 조회 또는 알림 등록\n"
                 "- fx_check: 환율 조회\n"
@@ -249,6 +280,8 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                 reply = UnifiedReply(text="📋 [남은 할 일]\n" + "\n".join(lines))
         elif intent.intent == "sub_add":
             reply = await _handle_natural_subscription(text)
+        elif intent.intent == "sub_cancel":
+            reply = await _handle_natural_subscription_cancel(text, intent.target_name)
         elif intent.intent == "sub_list":
             p = registry.get("f05_subscription_d3_alert")
             reply = await p.handle(UnifiedMessage(platform=msg.platform, user_id=msg.user_id, chat_id=msg.chat_id, text="/구독"))

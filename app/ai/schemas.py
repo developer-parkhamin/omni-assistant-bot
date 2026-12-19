@@ -79,6 +79,7 @@ class IntentClassification(BaseModel):
         "todo_add",
         "todo_list",
         "sub_add",
+        "sub_cancel",
         "sub_list",
         "flight_request",
         "fx_check",
@@ -88,3 +89,4 @@ class IntentClassification(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     country_hint: Optional[str] = Field(default=None, description="Country name if mentioned with a phone number.")
     phone_number: Optional[str] = Field(default=None, description="Phone number if present.")
+    target_name: Optional[str] = Field(default=None, description="Target subscription or item name to cancel/delete.")
