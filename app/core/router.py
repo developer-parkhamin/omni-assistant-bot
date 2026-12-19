@@ -11,7 +11,12 @@ from app.config import get_settings
 from app.core.callkeeper import analyze_callkeeper_image, handle_callkeeper_callback
 from app.core.ledger import analyze_receipt_image, parse_and_record_nlp_expense
 from app.core.menu import build_home_menu, handle_menu_callback
-from app.core.wizard import clear_wizard, handle_wizard_input, has_active_wizard
+from app.core.wizard import (
+    clear_wizard,
+    handle_wizard_input,
+    has_active_wizard,
+    parse_and_add_natural_todo,
+)
 from app.database.models import ConversationLog
 from app.database.session import AsyncSessionLocal
 from app.plugins.base import registry
@@ -146,14 +151,19 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
         intent = await gemini_service.generate_structured(
             f"사용자 메시지 의도를 분류하세요:\n{text}",
             IntentClassification,
-            system_instruction="지출/결제/커피/식비/바트/원/달러/카드 등 가계부 기록 문장이면 ledger_add로 분류하세요.",
+            system_instruction=(
+                "지출/결제/커피/식비/바트/원/달러/카드 등 가계부 기록이면 ledger_add, "
+                "할 일/예약/미팅/약속/일정 추가(예: 내일 3시 치과, 금요일까지 제출, ~해야 해)면 todo_manage로 분류하세요."
+            ),
         )
 
         if intent.intent == "ledger_add" and intent.confidence >= 0.65:
             reply = await parse_and_record_nlp_expense(msg.platform, text)
+        elif intent.intent in ("todo_manage", "calendar_manage") and intent.confidence >= 0.65:
+            reply = await parse_and_add_natural_todo(text)
         elif intent.intent == "ledger_report":
             rep = registry.get("f06_periodic_expense_reports")
-            reply = await rep.handle(msg) if rep and rep.enabled else UnifiedReply(text="리포트 플러그인이 비활성화 상태입니다.")
+            reply = await rep.handle(msg) if rep and rep.enabled else UnifiedReply(text="리포트 기능이 비활성화 상태입니다.")
         else:
             answer = await gemini_service.generate_text(
                 text, system_instruction=SYSTEM_ASSISTANT_PROMPT

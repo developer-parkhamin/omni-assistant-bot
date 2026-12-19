@@ -44,6 +44,18 @@ class ReceiptParseResult(BaseModel):
     summary: str = Field(description="Short Korean summary.")
 
 
+class NaturalTodoItem(BaseModel):
+    """Structured Todo + Google Calendar extraction from natural Korean text."""
+
+    title: str = Field(description="Clean concise task/event title in Korean.")
+    due_iso: Optional[str] = Field(
+        default=None,
+        description="ISO datetime YYYY-MM-DDTHH:MM in KST if date/time is mentioned (default 09:00 if only date is given), else null.",
+    )
+    duration_minutes: int = Field(default=60, description="Estimated event duration in minutes.")
+    priority: int = Field(default=2, ge=1, le=5, description="1(urgent) to 5(low).")
+
+
 class IntentClassification(BaseModel):
     intent: Literal[
         "ledger_add",

@@ -1,17 +1,70 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
+
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from app.adapters.base import ActionButton, UnifiedMessage, UnifiedReply
 from app.ai.gemini_client import gemini_service
+from app.ai.schemas import NaturalTodoItem
+from app.config import get_settings
+from app.core.calendar_sync import sync_event_to_google_calendar
 from app.core.ledger import parse_and_record_nlp_expense
 from app.database.models import Budget, CalendarEvent, Contact, DDay, FlightWatch, Subscription, TodoItem
 from app.database.session import AsyncSessionLocal
 from app.plugins.base import registry
+
+
+async def parse_and_add_natural_todo(text: str) -> UnifiedReply:
+    """Parse natural-language Korean todo/schedule -> save DB -> auto-add to Google Calendar."""
+    tz = ZoneInfo(get_settings().default_timezone)
+    now = datetime.now(tz)
+    prompt = (
+        f"현재 시각(KST): {now.strftime('%Y-%m-%d %H:%M (%A)')}\n"
+        f"사용자의 자연어 할 일/일정 입력을 JSON으로 파싱하세요.\n"
+        f"- 날짜/시간이 언급되면 due_iso를 'YYYY-MM-DDTHH:MM' 형식으로 계산하세요.\n"
+        f"- 날짜만 있고 시간이 없으면 09:00으로 지정하세요.\n"
+        f"- 날짜 언급이 전혀 없으면 due_iso는 null로 두세요.\n\n"
+        f"입력: {text}"
+    )
+    parsed = await gemini_service.generate_structured(prompt, NaturalTodoItem)
+    due_dt: Optional[datetime] = None
+    if parsed.due_iso:
+        try:
+            due_dt = datetime.fromisoformat(parsed.due_iso)
+        except ValueError:
+            due_dt = None
+
+    async with AsyncSessionLocal() as session:
+        todo = TodoItem(title=parsed.title, priority=parsed.priority, due_at=due_dt)
+        session.add(todo)
+        if due_dt:
+            session.add(CalendarEvent(title=parsed.title, start_at=due_dt))
+        await session.commit()
+
+    # Sync to Google Calendar (if date/time parsed, else today + 1h default when adding todo)
+    cal_dt = due_dt or (now.replace(tzinfo=None, minute=0, second=0, microsecond=0) + timedelta(hours=1))
+    cal_synced = await sync_event_to_google_calendar(
+        title=parsed.title,
+        start_at=cal_dt,
+        duration_minutes=parsed.duration_minutes,
+        description=f"원본 입력: {text}",
+    )
+
+    time_line = f"\n• 일정: {due_dt:%Y-%m-%d %H:%M}" if due_dt else ""
+    cal_line = "\n📅 Google Calendar 자동 등록 완료!" if cal_synced else "\n💡 Google Calendar 자동 연동은 Railway에 `GOOGLE_CALENDAR_WEBHOOK_URL` 설정 시 활성화됩니다."
+    return UnifiedReply(
+        text=f"✅ [할 일 등록 완료]\n• 내용: {parsed.title}{time_line}{cal_line}",
+        buttons=[
+            ActionButton("📋 할 일 목록", "act:todo_list"),
+            ActionButton("➕ 또 추가", "wiz:start:todo_add"),
+            HOME_BTN,
+        ],
+    )
 
 
 @dataclass
@@ -69,7 +122,7 @@ def start_wizard(platform: str, user_id: str, flow: str) -> UnifiedReply:
             [CANCEL_BTN],
         ),
         "todo_add": (
-            "✅ [할 일 추가]\n추가할 할 일을 입력해 주세요.",
+            "✅ [할 일 · 일정 자연어 추가]\n편하게 말하듯 입력해 주세요! (날짜/시간이 있으면 구글 캘린더에도 자동 등록됩니다)\n예: `내일 오후 3시 치과 예약` 또는 `금요일까지 세금 서류 제출`",
             [CANCEL_BTN],
         ),
         "habit_add": (
@@ -377,13 +430,7 @@ async def handle_wizard_input(msg: UnifiedMessage, picked_value: Optional[str] =
         return rep
 
     if flow == "todo_add":
-        async with AsyncSessionLocal() as session:
-            session.add(TodoItem(title=value, priority=2))
-            await session.commit()
-        return UnifiedReply(
-            text=f"✅ 할 일 추가 완료: {value}",
-            buttons=[ActionButton("📋 할 일 목록", "act:todo_list"), ActionButton("➕ 또 추가", "wiz:start:todo_add"), HOME_BTN],
-        )
+        return await parse_and_add_natural_todo(value)
 
     if flow == "spam":
         report = await gemini_service.generate_with_search(

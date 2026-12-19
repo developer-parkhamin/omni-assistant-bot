@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     gemini_model_stt: str = "gemini-3.5-transcribe"
     bot_display_name: str = "박하민 AI 비서"
     google_sheets_webhook_url: str = ""
+    google_calendar_webhook_url: str = ""
 
     # Database
     database_url: str = "sqlite+aiosqlite:///./data/omni_bot.db"
