@@ -3,7 +3,24 @@ from __future__ import annotations
 import logging
 from typing import Awaitable, Callable, Optional
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    Update,
+)
+
+PERSISTENT_BOTTOM_KEYBOARD = ReplyKeyboardMarkup(
+    [
+        [KeyboardButton("💰 지출 기록"), KeyboardButton("✅ 할 일 추가")],
+        [KeyboardButton("🔁 구독 관리"), KeyboardButton("✈️ 항공편 알림")],
+        [KeyboardButton("🛡️ 스팸/번역"), KeyboardButton("📊 이번달 요약")],
+    ],
+    resize_keyboard=True,
+    is_persistent=True,
+)
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -110,6 +127,8 @@ class TelegramAdapter(MessengerAdapter):
             if current_row:
                 rows.append(current_row)
             markup = InlineKeyboardMarkup(rows)
+        else:
+            markup = PERSISTENT_BOTTOM_KEYBOARD
 
         if reply.file_path:
             with open(reply.file_path, "rb") as f:

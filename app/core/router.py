@@ -9,13 +9,14 @@ from app.ai.prompts import SYSTEM_ASSISTANT_PROMPT
 from app.ai.schemas import IntentClassification
 from app.config import get_settings
 from app.core.callkeeper import analyze_callkeeper_image, handle_callkeeper_callback
-from app.core.ledger import analyze_receipt_image, parse_and_record_nlp_expense
+from app.core.ledger import analyze_receipt_image, convert_to_krw, parse_and_record_nlp_expense
 from app.core.menu import build_home_menu, handle_menu_callback
 from app.core.wizard import (
     clear_wizard,
     handle_wizard_input,
     has_active_wizard,
     parse_and_add_natural_todo,
+    start_wizard,
 )
 from app.database.models import ConversationLog
 from app.database.session import AsyncSessionLocal
@@ -78,11 +79,63 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                 return await handle_menu_callback(msg)
             return UnifiedReply(text=f"처리할 수 없는 콜백: {msg.callback_data}", buttons=[ActionButton("🏠 메인 메뉴", "menu:home")])
 
-        # 3.5. Menu triggers (no slash commands required!)
+        # 3.5. Zero-memorization bottom keyboard shortcuts + Menu triggers
         clean_text = (msg.text or "").strip()
         if clean_text.lower() in ("/start", "/menu", "메뉴", "홈", "시작", "menu", "home", "🏠 메인 메뉴"):
             clear_wizard(msg.platform, msg.user_id)
-            return build_home_menu()
+            return UnifiedReply(
+                text=(
+                    "🤖 [박하민 AI 비서]\n"
+                    "아무것도 외울 필요 없습니다!\n"
+                    "아래 고정 버튼을 누르거나, 그냥 평소처럼 말하거나 사진(영수증·부재중)을 보내세요."
+                )
+            )
+
+        if clean_text == "💰 지출 기록":
+            clear_wizard(msg.platform, msg.user_id)
+            return start_wizard(msg.platform, msg.user_id, "expense_add")
+
+        if clean_text == "✅ 할 일 추가":
+            clear_wizard(msg.platform, msg.user_id)
+            rep = start_wizard(msg.platform, msg.user_id, "todo_add")
+            rep.buttons.insert(0, ActionButton("📋 내 할 일 목록 보기", "act:todo_list"))
+            return rep
+
+        if clean_text == "🔁 구독 관리":
+            clear_wizard(msg.platform, msg.user_id)
+            p = registry.get("f05_subscription_d3_alert")
+            base_txt = (await p.handle(UnifiedMessage(platform=msg.platform, user_id=msg.user_id, chat_id=msg.chat_id, text="/구독"))).text if p else ""
+            return UnifiedReply(
+                text=base_txt,
+                buttons=[ActionButton("➕ 새 구독 등록", "wiz:start:sub_add")],
+            )
+
+        if clean_text == "✈️ 항공편 알림":
+            clear_wizard(msg.platform, msg.user_id)
+            msg.callback_data = "act:flight_list"
+            return await handle_menu_callback(msg)
+
+        if clean_text == "🛡️ 스팸/번역":
+            clear_wizard(msg.platform, msg.user_id)
+            return UnifiedReply(
+                text="🛡️ [스팸 조회 · 문자 번역]\n원하는 버튼을 누르세요 (부재중 캡처는 사진으로 바로 보내셔도 됩니다):",
+                buttons=[
+                    ActionButton("🛡️ 스팸/피싱 웹 조회", "wiz:start:spam"),
+                    ActionButton("🌐 받은 문자 번역", "wiz:start:translate"),
+                ],
+            )
+
+        if clean_text == "📊 이번달 요약":
+            clear_wizard(msg.platform, msg.user_id)
+            p = registry.get("f06_periodic_expense_reports")
+            rep_txt = (await p.handle(UnifiedMessage(platform=msg.platform, user_id=msg.user_id, chat_id=msg.chat_id, text="/리포트 month"))).text if p else ""
+            usd = await convert_to_krw(1.0, "USD")
+            thb = await convert_to_krw(1.0, "THB")
+            jpy = await convert_to_krw(100.0, "JPY")
+            return UnifiedReply(
+                text=f"{rep_txt}\n\n💱 [실시간 환율]\n• 1 USD = {usd:,.1f}원 | 1 THB = {thb:,.2f}원 | 100 JPY = {jpy:,.1f}원",
+                buttons=[ActionButton("⚙️ 예산 설정", "wiz:start:budget_set")],
+            )
 
         # 3.6. Active multi-step interactive input wizard
         if clean_text and has_active_wizard(msg.platform, msg.user_id) and not clean_text.startswith("/"):
