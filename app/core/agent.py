@@ -21,7 +21,7 @@ from app.ai.gemini_client import gemini_service
 from app.ai.schemas import LedgerItem
 from app.config import get_settings
 from app.core.calendar_sync import sync_event_to_google_calendar
-from app.core.coupons import find_best_coupon
+from app.core.coupons import find_best_coupon, render_barcode_png
 from app.core.ledger import convert_to_krw, save_ledger_items
 from app.database.models import (
     CalendarEvent,
@@ -209,6 +209,19 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "brand": {"type": "string", "description": "브랜드 또는 메뉴명 (예: 메가커피, 스타벅스). 생략 가능"},
                 "target_price_krw": {"type": "number", "description": "구매할 메뉴 가격(원). 비싼 메뉴면 그에 맞는 고가 기프티콘을 우선 매칭"},
             },
+        },
+    },
+    {
+        "type": "function",
+        "name": "create_barcode_image",
+        "description": "쿠폰 번호나 숫자로 매장 POS에서 바로 스캔 가능한 깔끔한 Code128 바코드 PNG 이미지를 생성해 전송합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "바코드로 만들 쿠폰 번호 또는 숫자"},
+                "label": {"type": "string", "description": "바코드 설명(선택)"},
+            },
+            "required": ["code"],
         },
     },
     {
@@ -529,7 +542,10 @@ async def _execute_tool(name: str, args: dict[str, Any], platform: str, side_eff
         coupon = await find_best_coupon(brand=brand, target_price_krw=target_price)
         if not coupon:
             return json.dumps({"found": False, "message": "조건에 맞는 미사용 쿠폰이 없습니다."}, ensure_ascii=False)
-        side_effects["photo_path"] = coupon.image_path
+        photo_to_send = coupon.image_path if (coupon.image_path and Path(coupon.image_path).exists()) else None
+        if not photo_to_send and coupon.code:
+            photo_to_send = render_barcode_png(coupon.code, f"barcode_{coupon.id}")
+        side_effects["photo_path"] = photo_to_send
         side_effects["coupon_timer_id"] = coupon.id
         side_effects["coupon_timer_title"] = coupon.title
         dday = (coupon.expires_on - today).days
@@ -543,10 +559,18 @@ async def _execute_tool(name: str, args: dict[str, Any], platform: str, side_eff
                 "expires_on": coupon.expires_on.isoformat(),
                 "dday": dday,
                 "code": coupon.code,
-                "photo_attached": bool(coupon.image_path),
+                "photo_attached": bool(photo_to_send),
             },
             ensure_ascii=False,
         )
+
+    if name == "create_barcode_image":
+        code = str(args.get("code", ""))
+        path = render_barcode_png(code, f"barcode_custom_{int(time.time())}")
+        if not path:
+            return json.dumps({"error": "바코드를 생성할 유효한 번호가 아닙니다."}, ensure_ascii=False)
+        side_effects["photo_path"] = path
+        return json.dumps({"status": "generated", "code": code, "label": args.get("label", "")}, ensure_ascii=False)
 
     if name == "get_exchange_rates":
         if args.get("amount") and args.get("currency"):

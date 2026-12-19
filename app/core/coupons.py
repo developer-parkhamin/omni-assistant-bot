@@ -34,6 +34,35 @@ def _coupon_storage_dir() -> Path:
     return base
 
 
+def render_barcode_png(code: str, filename_stem: str) -> Optional[str]:
+    """Generate a high-contrast scannable Code128 barcode PNG from a coupon number."""
+    digits = "".join(ch for ch in (code or "") if ch.isalnum())
+    if not digits:
+        return None
+    try:
+        import barcode
+        from barcode.writer import ImageWriter
+
+        code128 = barcode.get("code128", digits, writer=ImageWriter())
+        out_base = _coupon_storage_dir() / filename_stem
+        saved_path = code128.save(
+            str(out_base),
+            options={
+                "module_width": 0.4,
+                "module_height": 18.0,
+                "quiet_zone": 6.0,
+                "font_size": 12,
+                "text_distance": 5.0,
+                "background": "white",
+                "foreground": "black",
+            },
+        )
+        return str(saved_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Barcode PNG generation failed for %s: %s", code, exc)
+        return None
+
+
 def _render_progress_bar(remaining: int, total: int = 240) -> str:
     filled = max(0, min(10, round((remaining / total) * 10)))
     return "🟩" * filled + "⬜" * (10 - filled)
