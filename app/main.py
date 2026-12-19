@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
@@ -72,6 +73,11 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
+@app.get("/")
+async def root():
+    return {"service": "omni-assistant-bot", "status": "ok", "health": "/health"}
+
+
 @app.get("/health")
 async def healthcheck():
     return {
@@ -90,7 +96,8 @@ async def telegram_webhook(
     if x_telegram_bot_api_secret_token != settings.webhook_secret_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Telegram secret token")
     payload = await request.json()
-    await telegram_adapter.process_webhook_update(payload)
+    # Process asynchronously so Telegram receives 200 OK immediately without timeout/retries
+    asyncio.create_task(telegram_adapter.process_webhook_update(payload))
     return {"ok": True}
 
 

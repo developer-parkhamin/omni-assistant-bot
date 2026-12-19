@@ -36,17 +36,37 @@ class GeminiService:
         if self._client is None:
             if not self.settings.gemini_api_key:
                 raise RuntimeError("GEMINI_API_KEY is not configured in .env")
-            self._client = genai.Client(api_key=self.settings.gemini_api_key)
+            self._client = genai.Client(
+                api_key=self.settings.gemini_api_key,
+                http_options={"timeout": 25_000},
+            )
         return self._client
 
-    @retry(
-        reraise=True,
-        stop=stop_after_attempt(4),
-        wait=wait_exponential(multiplier=1, min=1, max=12),
-        retry=retry_if_exception_type(Exception),
-    )
     def _create_interaction_sync(self, **kwargs: Any) -> Any:
-        return self.client.interactions.create(**kwargs)
+        primary_model = kwargs.get("model") or self.settings.gemini_model_fast
+        fallback_models = [
+            primary_model,
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+        ]
+        # Deduplicate while preserving order
+        candidates = list(dict.fromkeys(fallback_models))
+        last_exc: Exception | None = None
+        for idx, model_name in enumerate(candidates):
+            try:
+                call_kwargs = {**kwargs, "model": model_name}
+                return self.client.interactions.create(**call_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                logger.warning(
+                    "Gemini call failed on model=%s (attempt %d/%d): %s",
+                    model_name,
+                    idx + 1,
+                    len(candidates),
+                    exc,
+                )
+        assert last_exc is not None
+        raise last_exc
 
     async def _log_usage(self, model: str, interaction: Any) -> None:
         try:
