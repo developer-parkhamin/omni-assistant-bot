@@ -56,14 +56,9 @@ async def parse_and_add_natural_todo(text: str) -> UnifiedReply:
     )
 
     time_line = f"\n• 일정: {due_dt:%Y-%m-%d %H:%M}" if due_dt else ""
-    cal_line = "\n📅 Google Calendar 자동 등록 완료!" if cal_synced else "\n💡 Google Calendar 자동 연동은 Railway에 `GOOGLE_CALENDAR_WEBHOOK_URL` 설정 시 활성화됩니다."
+    cal_line = "\n📅 Google Calendar 자동 등록 완료!" if cal_synced else "\n⚠️ Google Calendar 연동 실패 (Apps Script 액세스 권한을 '모든 사용자'로 설정해 주세요)"
     return UnifiedReply(
         text=f"✅ [할 일 등록 완료]\n• 내용: {parsed.title}{time_line}{cal_line}",
-        buttons=[
-            ActionButton("📋 할 일 목록", "act:todo_list"),
-            ActionButton("➕ 또 추가", "wiz:start:todo_add"),
-            HOME_BTN,
-        ],
     )
 
 

@@ -70,7 +70,7 @@ class GeminiService:
         raise last_exc
 
     async def generate_with_search(self, prompt: str, *, system_instruction: str | None = None) -> str:
-        """Use Gemini Google Search grounding for live spam lookup & flight prices."""
+        """Use Gemini Google Search grounding, gracefully falling back to standard generation on 429/503."""
         target_model = self.settings.gemini_model_fast
         kwargs: dict[str, Any] = {
             "model": target_model,
@@ -80,9 +80,13 @@ class GeminiService:
         }
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
-        interaction = await asyncio.to_thread(self._create_interaction_sync, **kwargs)
-        await self._log_usage(target_model, interaction)
-        return (interaction.output_text or "").strip()
+        try:
+            interaction = await asyncio.to_thread(self._create_interaction_sync, **kwargs)
+            await self._log_usage(target_model, interaction)
+            return (interaction.output_text or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Google Search grounding unavailable (%s); falling back to standard text.", exc)
+            return await self.generate_text(prompt, system_instruction=system_instruction)
 
     async def _log_usage(self, model: str, interaction: Any) -> None:
         try:

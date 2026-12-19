@@ -56,21 +56,35 @@ class NaturalTodoItem(BaseModel):
     priority: int = Field(default=2, ge=1, le=5, description="1(urgent) to 5(low).")
 
 
+class NaturalSubscriptionItem(BaseModel):
+    name: str = Field(description="Subscription service name (e.g. Netflix, ChatGPT).")
+    amount: float = Field(description="Billing amount.")
+    currency: str = Field(default="KRW", description="ISO currency code (KRW, USD, THB, JPY).")
+    billing_day: int = Field(ge=1, le=31, description="Monthly billing day 1..31.")
+    skip_weekends: bool = Field(default=False, description="True if user wants to skip weekends to next business day.")
+
+
+class NaturalFlightRequest(BaseModel):
+    origin: str = Field(description="Origin airport IATA code (e.g. ICN, GMP, BKK).")
+    destination: str = Field(description="Destination airport IATA code (e.g. BKK, NRT, HND, ICN).")
+    travel_date: str = Field(description="Travel date YYYY-MM-DD (or flexible month/date text).")
+    target_price_krw: float = Field(default=0.0, description="Target price in KRW if mentioned, else 0.")
+    notify_hour: Optional[int] = Field(default=None, description="Daily notification hour 0..23 KST if user wants recurring daily alerts, else null.")
+
+
 class IntentClassification(BaseModel):
     intent: Literal[
         "ledger_add",
         "ledger_report",
-        "callkeeper_manage",
-        "todo_manage",
-        "calendar_manage",
-        "habit_check",
-        "memo_save",
-        "translate",
-        "summarize",
-        "monitor",
-        "lifestyle",
+        "todo_add",
+        "todo_list",
+        "sub_add",
+        "sub_list",
+        "flight_request",
+        "fx_check",
+        "phone_lookup",
         "general_chat",
     ]
     confidence: float = Field(ge=0.0, le=1.0)
-    plugin_hint: Optional[str] = Field(default=None, description="Suggested plugin ID (e.g. f01..f50).")
-    extracted_args: dict = Field(default_factory=dict, description="Optional structured parameters.")
+    country_hint: Optional[str] = Field(default=None, description="Country name if mentioned with a phone number.")
+    phone_number: Optional[str] = Field(default=None, description="Phone number if present.")
