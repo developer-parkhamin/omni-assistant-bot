@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -44,6 +45,14 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Lightweight SQLite migration for new columns on existing volumes
+        if settings.database_url.startswith("sqlite"):
+            res = await conn.execute(text("PRAGMA table_info(subscriptions)"))
+            cols = {row[1] for row in res.fetchall()}
+            if "skip_weekends" not in cols:
+                await conn.execute(
+                    text("ALTER TABLE subscriptions ADD COLUMN skip_weekends BOOLEAN DEFAULT 0")
+                )
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:

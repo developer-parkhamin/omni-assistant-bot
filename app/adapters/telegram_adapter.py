@@ -144,6 +144,15 @@ class TelegramAdapter(MessengerAdapter):
     async def _on_photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message or not update.effective_message.photo:
             return
+        # Immediate visual feedback so the user never sees silence during Vision analysis
+        try:
+            await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text="🔍 박하민 AI 비서가 사진을 분석 중입니다... (잠시만 기다려 주세요)",
+            )
+        except Exception:  # noqa: BLE001
+            pass
         photo = update.effective_message.photo[-1]
         tg_file = await context.bot.get_file(photo.file_id)
         data = bytes(await tg_file.download_as_bytearray())

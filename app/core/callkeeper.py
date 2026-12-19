@@ -170,16 +170,18 @@ async def analyze_callkeeper_image(
         f"직접 수정 후 발송하려면: `/ck_send {ev.id} 보낼 내용`"
     )
     buttons = [
+        ActionButton("🛡️ 스팸/피싱 웹 정밀조회", f"ck:spamcheck:{ev.id}"),
         ActionButton("📤 1번 발송(비즈니스)", f"ck:send:{ev.id}:business"),
         ActionButton("📤 2번 발송(친근함)", f"ck:send:{ev.id}:friendly"),
         ActionButton("📤 3번 발송(거절/안내)", f"ck:send:{ev.id}:decline"),
         ActionButton("🙈 무시", f"ck:ignore:{ev.id}"),
+        ActionButton("🏠 메인 메뉴", "menu:home"),
     ]
     return UnifiedReply(text=text, buttons=buttons)
 
 
 async def handle_callkeeper_callback(callback_data: str) -> UnifiedReply:
-    """Handle [발송], [무시] inline button callbacks."""
+    """Handle [스팸정밀조회], [발송], [무시] inline button callbacks."""
     parts = callback_data.split(":")
     if len(parts) < 3:
         return UnifiedReply(text="잘못된 콜키퍼 액션입니다.")
@@ -190,6 +192,20 @@ async def handle_callkeeper_callback(callback_data: str) -> UnifiedReply:
         ev = await session.get(CallKeeperEvent, event_id)
         if not ev:
             return UnifiedReply(text=f"콜키퍼 이벤트 #{event_id}를 찾을 수 없습니다.")
+
+        if action == "spamcheck":
+            target = ev.caller_phone or ev.caller_name or "알 수 없음"
+            report = await gemini_service.generate_with_search(
+                f"전화번호 '{target}' (발신표시: {ev.caller_name or '없음'})에 대해 한국/해외 스팸, 보이스피싱, 대출권유, 텔레마케팅 신고 이력이나 공식 기관 번호 여부를 웹 검색해서 "
+                f"1) 위험도(안전/주의/위험), 2) 검색된 신고·기관 정보, 3) 권장 대처를 4줄 이내로 한국어로 정리하세요."
+            )
+            return UnifiedReply(
+                text=f"🛡️ [스팸/피싱 웹 정밀조회: {target}]\n{report}",
+                buttons=[
+                    ActionButton("🙈 무시 처리", f"ck:ignore:{ev.id}"),
+                    ActionButton("🏠 메인 메뉴", "menu:home"),
+                ],
+            )
 
         if action == "ignore":
             ev.status = "ignored"

@@ -7,8 +7,9 @@ from typing import Optional
 from sqlalchemy import select
 
 from app.adapters.base import ActionButton, UnifiedMessage, UnifiedReply
+from app.ai.gemini_client import gemini_service
 from app.core.ledger import parse_and_record_nlp_expense
-from app.database.models import Budget, CalendarEvent, Contact, DDay, Subscription, TodoItem
+from app.database.models import Budget, CalendarEvent, Contact, DDay, FlightWatch, Subscription, TodoItem
 from app.database.session import AsyncSessionLocal
 from app.plugins.base import registry
 
@@ -40,7 +41,11 @@ def start_wizard(platform: str, user_id: str, flow: str) -> UnifiedReply:
 
     prompts: dict[str, tuple[str, list[ActionButton]]] = {
         "sub_add": (
-            "🔁 [구독 등록 1/4]\n구독 서비스 이름을 입력해 주세요.\n(예: ChatGPT, Netflix, Spotify)",
+            "🔁 [구독 등록 1/5]\n구독 서비스 이름을 입력해 주세요.\n(예: ChatGPT, Netflix, Spotify)",
+            [CANCEL_BTN],
+        ),
+        "flight_add": (
+            "✈️ [항공편 가격 알림 등록 1/4]\n출발지-도착지 노선을 입력해 주세요.\n(예: ICN-BKK 또는 인천-방콕)",
             [CANCEL_BTN],
         ),
         "expense_add": (
@@ -84,7 +89,7 @@ def start_wizard(platform: str, user_id: str, flow: str) -> UnifiedReply:
             [CANCEL_BTN],
         ),
         "translate": (
-            "🌐 [한/영/태 번역 + 답장 추천]\n번역할 메시지를 붙여넣어 주세요.",
+            "🌐 [문자/메시지 즉시 번역 + 답장 추천]\n받은 문자나 외국어 메시지를 그대로 붙여넣어 주세요.\n(한국어/영어/태국어 자동 감지)",
             [CANCEL_BTN],
         ),
         "summarize": (
@@ -92,7 +97,7 @@ def start_wizard(platform: str, user_id: str, flow: str) -> UnifiedReply:
             [CANCEL_BTN],
         ),
         "spam": (
-            "🛡️ [스팸/피싱 AI 판별]\n의심되는 전화번호나 문자 내용을 붙여넣어 주세요.",
+            "🛡️ [스팸/보이스피싱 웹 정밀 조회]\n의심되는 전화번호나 받은 문자 내용을 그대로 붙여넣어 주세요.\n(박하민 AI 비서가 웹 검색으로 스팸·피싱 신고 이력을 찾아드립니다)",
             [CANCEL_BTN],
         ),
         "polish": (
@@ -121,13 +126,13 @@ async def handle_wizard_input(msg: UnifiedMessage, picked_value: Optional[str] =
 
     flow = state.flow
 
-    # --- 1. Multi-step: Subscription Add ---
+    # --- 1. Multi-step: Subscription Add (with business-day skip option) ---
     if flow == "sub_add":
         if state.step == 1:
             state.data["name"] = value
             state.step = 2
             return UnifiedReply(
-                text=f"🔁 [{value}] 구독 등록 2/4\n결제 금액 숫자만 입력하세요. (예: 20 또는 17000)",
+                text=f"🔁 [{value}] 구독 등록 2/5\n결제 금액 숫자만 입력하세요. (예: 20 또는 17000)",
                 buttons=[CANCEL_BTN],
             )
         if state.step == 2:
@@ -137,7 +142,7 @@ async def handle_wizard_input(msg: UnifiedMessage, picked_value: Optional[str] =
                 return UnifiedReply(text="숫자만 입력해 주세요! (예: 20)", buttons=[CANCEL_BTN])
             state.step = 3
             return UnifiedReply(
-                text="🔁 구독 등록 3/4\n결제 통화를 선택하세요:",
+                text="🔁 구독 등록 3/5\n결제 통화를 선택하세요:",
                 buttons=[
                     ActionButton("🇰🇷 KRW (원)", "wiz:pick:KRW"),
                     ActionButton("🇹🇭 THB (바트)", "wiz:pick:THB"),
@@ -150,7 +155,7 @@ async def handle_wizard_input(msg: UnifiedMessage, picked_value: Optional[str] =
             state.data["currency"] = value.upper()
             state.step = 4
             return UnifiedReply(
-                text="🔁 구독 등록 4/4\n매월 결제일(1~31) 숫자만 입력하세요. (예: 15)",
+                text="🔁 구독 등록 4/5\n매월 결제일(1~31) 숫자만 입력하세요. (예: 15)",
                 buttons=[CANCEL_BTN],
             )
         if state.step == 4:
@@ -158,21 +163,98 @@ async def handle_wizard_input(msg: UnifiedMessage, picked_value: Optional[str] =
                 day = max(1, min(31, int(value)))
             except ValueError:
                 return UnifiedReply(text="1~31 사이 숫자를 입력해 주세요!", buttons=[CANCEL_BTN])
+            state.data["billing_day"] = day
+            state.step = 5
+            return UnifiedReply(
+                text="🔁 구독 등록 5/5\n결제일이 주말(토/일)일 때 어떻게 알림 받을까요?",
+                buttons=[
+                    ActionButton("📅 주말 건너뛰고 다음 영업일", "wiz:pick:skip_yes"),
+                    ActionButton("📅 주말 상관없이 날짜 그대로", "wiz:pick:skip_no"),
+                    CANCEL_BTN,
+                ],
+            )
+        if state.step == 5:
+            skip_weekends = value == "skip_yes"
             async with AsyncSessionLocal() as session:
                 sub = Subscription(
                     name=state.data["name"],
                     amount=state.data["amount"],
                     currency=state.data["currency"],
-                    billing_day=day,
+                    billing_day=state.data["billing_day"],
+                    skip_weekends=skip_weekends,
                 )
                 session.add(sub)
                 await session.commit()
             clear_wizard(*key)
+            biz_note = "주말 시 다음 영업일 알림" if skip_weekends else "매월 날짜 그대로 알림"
             return UnifiedReply(
-                text=f"✅ 구독 등록 완료!\n• {sub.name}: {sub.amount:,.2f} {sub.currency} (매월 {sub.billing_day}일)\n결제 3일 전에 자동으로 알려드립니다.",
+                text=(
+                    f"✅ 구독 등록 완료!\n"
+                    f"• {sub.name}: {sub.amount:,.2f} {sub.currency} (매월 {sub.billing_day}일)\n"
+                    f"• 영업일 설정: {biz_note}\n"
+                    f"결제일 당일 & D-3에 자동으로 알려드립니다!"
+                ),
                 buttons=[
                     ActionButton("🔁 구독 목록", "act:sub_list"),
                     ActionButton("➕ 또 등록", "wiz:start:sub_add"),
+                    HOME_BTN,
+                ],
+            )
+
+    # --- 1.5. Multi-step: Flight Price Watch Add ---
+    if flow == "flight_add":
+        if state.step == 1:
+            state.data["route"] = value.upper()
+            state.step = 2
+            return UnifiedReply(
+                text=f"✈️ [{state.data['route']}] 항공편 알림 2/4\n출발 날짜를 입력하세요. (예: 2027-01-15)",
+                buttons=[CANCEL_BTN],
+            )
+        if state.step == 2:
+            state.data["travel_date"] = value
+            state.step = 3
+            return UnifiedReply(
+                text="✈️ 항공편 알림 3/4\n목표 가격(원)을 숫자만 입력하세요. (예: 350000, 없으면 0)",
+                buttons=[CANCEL_BTN],
+            )
+        if state.step == 3:
+            try:
+                state.data["target_price"] = float(value.replace(",", ""))
+            except ValueError:
+                return UnifiedReply(text="숫자만 입력해 주세요! (예: 350000)", buttons=[CANCEL_BTN])
+            state.step = 4
+            return UnifiedReply(
+                text="✈️ 항공편 알림 4/4\n매일 몇 시(KST)에 항공편 가격을 조회해 드릴까요?",
+                buttons=[
+                    ActionButton("🌅 오전 8시", "wiz:pick:8"),
+                    ActionButton("☀️ 오후 12시", "wiz:pick:12"),
+                    ActionButton("🌆 오후 6시", "wiz:pick:18"),
+                    ActionButton("🌙 오후 9시", "wiz:pick:21"),
+                    CANCEL_BTN,
+                ],
+            )
+        if state.step == 4:
+            hour = max(0, min(23, int(value))) if value.isdigit() else 9
+            async with AsyncSessionLocal() as session:
+                fw = FlightWatch(
+                    route=state.data["route"],
+                    travel_date=state.data["travel_date"],
+                    target_price_krw=state.data["target_price"],
+                    notify_hour=hour,
+                )
+                session.add(fw)
+                await session.commit()
+            clear_wizard(*key)
+            return UnifiedReply(
+                text=(
+                    f"✅ 항공편 가격 자동 조회 등록 완료!\n"
+                    f"• 노선: {fw.route} ({fw.travel_date})\n"
+                    f"• 목표가: {fw.target_price_krw:,.0f}원\n"
+                    f"• 매일 {fw.notify_hour:02d}:00(KST)에 최신 항공권 가격을 자동 검색해 알려드립니다!"
+                ),
+                buttons=[
+                    ActionButton("✈️ 지금 바로 조회", f"act:flight_now:{fw.id}"),
+                    ActionButton("✈️ 항공편 목록", "act:flight_list"),
                     HOME_BTN,
                 ],
             )
@@ -303,12 +385,18 @@ async def handle_wizard_input(msg: UnifiedMessage, picked_value: Optional[str] =
             buttons=[ActionButton("📋 할 일 목록", "act:todo_list"), ActionButton("➕ 또 추가", "wiz:start:todo_add"), HOME_BTN],
         )
 
+    if flow == "spam":
+        report = await gemini_service.generate_with_search(
+            f"다음 전화번호 또는 문자 내용이 스팸/보이스피싱/스미싱인지 웹 검색을 통해 정밀 조사하세요.\n"
+            f"1) 위험도(안전/주의/위험), 2) 검색된 신고 이력 또는 공식 기관 여부, 3) 권장 대처법을 간결하게 한국어로 답하세요:\n{value}"
+        )
+        return UnifiedReply(text=f"🛡️ [박하민 AI 비서 스팸/피싱 정밀 조회]\n{report}", buttons=[HOME_BTN])
+
     plugin_map = {
         "habit_add": ("f24_habit_tracker_streak", f"/습관 {value}"),
         "memo_add": ("f26_quick_memo_ai_tagging", f"/메모 {value}"),
         "translate": ("f17_multilingual_translate_reply", f"/번역 {value}"),
         "summarize": ("f19_long_text_3line_action_summary", f"/요약 {value}"),
-        "spam": ("f13_spam_phishing_ai_guard", f"/스팸 {value}"),
         "polish": ("f44_writing_polisher_drafts", f"/초안 {value}"),
         "diet": ("f47_diet_workout_calorie_log", f"/식단 {value}"),
     }

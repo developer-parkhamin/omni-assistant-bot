@@ -12,6 +12,7 @@ from app.ai.gemini_client import gemini_service
 from app.ai.prompts import LEDGER_NLP_PROMPT, RECEIPT_VISION_PROMPT
 from app.ai.schemas import LedgerItem, ReceiptParseResult
 from app.config import get_settings
+from app.core.sheets_sync import sync_ledger_rows_to_google_sheets
 from app.database.models import Budget, LedgerEntry
 from app.database.session import AsyncSessionLocal
 
@@ -80,6 +81,7 @@ async def save_ledger_items(
 ) -> UnifiedReply:
     lines: list[str] = []
     alerts: list[str] = []
+    sheet_rows: list[dict] = []
 
     async with AsyncSessionLocal() as session:
         for item in items:
@@ -105,6 +107,22 @@ async def save_ledger_items(
             session.add(entry)
             await session.flush()
 
+            sheet_rows.append(
+                {
+                    "date": dt.isoformat(),
+                    "type": "수입" if entry.entry_type == "income" else "지출",
+                    "merchant": entry.merchant,
+                    "item": entry.item_name or "",
+                    "category": entry.category,
+                    "amount": entry.amount,
+                    "currency": entry.currency,
+                    "amount_krw": entry.amount_krw,
+                    "payment_method": entry.payment_method,
+                    "fixed_cost": "고정비" if entry.is_fixed_cost else "변동비",
+                    "platform": platform,
+                }
+            )
+
             fx_note = f" (≈ {krw:,.0f}원)" if entry.currency != "KRW" else ""
             fixed_tag = " [고정비]" if entry.is_fixed_cost else ""
             lines.append(
@@ -117,7 +135,9 @@ async def save_ledger_items(
                 alerts.append(alert)
         await session.commit()
 
-    body = "💰 [가계부 자동 기록 완료]\n" + "\n".join(lines)
+    synced = await sync_ledger_rows_to_google_sheets(sheet_rows)
+    sheet_note = "\n📊 Google Sheets 자동 동기화 완료!" if synced else ""
+    body = "💰 [가계부 자동 기록 완료]\n" + "\n".join(lines) + sheet_note
     if alerts:
         body += "\n\n" + "\n".join(alerts)
     return UnifiedReply(text=body)

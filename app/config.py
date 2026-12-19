@@ -37,9 +37,11 @@ class Settings(BaseSettings):
 
     # Gemini API (google-genai >= 3.8.0)
     gemini_api_key: str = ""
-    gemini_model_fast: str = "gemini-4-hydrogen"
-    gemini_model_vision: str = "gemini-4-hydrogen"
+    gemini_model_fast: str = "gemini-3.5-flash-lite"
+    gemini_model_vision: str = "gemini-3.5-flash-lite"
     gemini_model_stt: str = "gemini-3.5-transcribe"
+    bot_display_name: str = "박하민 AI 비서"
+    google_sheets_webhook_url: str = ""
 
     # Database
     database_url: str = "sqlite+aiosqlite:///./data/omni_bot.db"

@@ -106,7 +106,10 @@ class SubscriptionAlertPlugin(BasePlugin):
             subs = (await session.execute(select(Subscription).where(Subscription.active.is_(True)))).scalars().all()
             if not subs:
                 return UnifiedReply(text="등록된 구독이 없습니다. 예: `/sub add Cursor 20 USD 15`")
-            lines = [f"• {s.name}: {s.amount:,.2f} {s.currency} (매월 {s.billing_day}일)" for s in subs]
+            lines = [
+                f"• {s.name}: {s.amount:,.2f} {s.currency} (매월 {s.billing_day}일{' · 영업일적용' if getattr(s, 'skip_weekends', False) else ''})"
+                for s in subs
+            ]
             return UnifiedReply(text="🔁 [정기 구독 목록]\n" + "\n".join(lines))
 
 

@@ -99,7 +99,22 @@ class Subscription(Base):
     amount: Mapped[float] = mapped_column(Float)
     currency: Mapped[str] = mapped_column(String(10), default="USD")
     billing_day: Mapped[int] = mapped_column(Integer)  # 1..31
+    skip_weekends: Mapped[bool] = mapped_column(Boolean, default=False)  # True: 주말 시 다음 영업일 결제
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class FlightWatch(Base):
+    """Scheduled daily flight price tracker."""
+
+    __tablename__ = "flight_watches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    route: Mapped[str] = mapped_column(String(60))  # e.g. ICN-BKK
+    travel_date: Mapped[str] = mapped_column(String(40))  # e.g. 2027-01-15
+    target_price_krw: Mapped[float] = mapped_column(Float, default=0.0)
+    notify_hour: Mapped[int] = mapped_column(Integer, default=9)  # 0..23 in KST
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 class SavingsGoal(Base):

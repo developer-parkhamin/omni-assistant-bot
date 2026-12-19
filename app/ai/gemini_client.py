@@ -38,7 +38,7 @@ class GeminiService:
                 raise RuntimeError("GEMINI_API_KEY is not configured in .env")
             self._client = genai.Client(
                 api_key=self.settings.gemini_api_key,
-                http_options={"timeout": 25_000},
+                http_options={"timeout": 15_000},
             )
         return self._client
 
@@ -48,6 +48,7 @@ class GeminiService:
             primary_model,
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
+            "gemini-4-hydrogen",
         ]
         # Deduplicate while preserving order
         candidates = list(dict.fromkeys(fallback_models))
@@ -67,6 +68,21 @@ class GeminiService:
                 )
         assert last_exc is not None
         raise last_exc
+
+    async def generate_with_search(self, prompt: str, *, system_instruction: str | None = None) -> str:
+        """Use Gemini Google Search grounding for live spam lookup & flight prices."""
+        target_model = self.settings.gemini_model_fast
+        kwargs: dict[str, Any] = {
+            "model": target_model,
+            "input": prompt,
+            "tools": [{"type": "google_search"}],
+            "store": False,
+        }
+        if system_instruction:
+            kwargs["system_instruction"] = system_instruction
+        interaction = await asyncio.to_thread(self._create_interaction_sync, **kwargs)
+        await self._log_usage(target_model, interaction)
+        return (interaction.output_text or "").strip()
 
     async def _log_usage(self, model: str, interaction: Any) -> None:
         try:

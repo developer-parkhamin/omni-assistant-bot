@@ -194,17 +194,13 @@ class OwnerDashboardPlugin(BasePlugin):
         enabled_cnt = sum(1 for p in all_p if p.enabled)
         settings = get_settings()
         lines = [
-            f"🤖 [Omni Assistant Bot 대시보드]",
+            f"🤖 [{settings.bot_display_name} 대시보드]",
             f"• 환경: {settings.app_env} | 모델: `{settings.gemini_model_fast}`",
             f"• 활성 플러그인: {enabled_cnt} / {len(all_p)}개",
+            f"• 구글시트 연동: {'✅ 연결됨' if settings.google_sheets_webhook_url else '⚪ 미설정 (GOOGLE_SHEETS_WEBHOOK_URL)'}",
             f"• 타임존: {settings.default_timezone} / {settings.secondary_timezone}",
             "",
-            "📌 주요 명령어:",
-            "• 가계부: 자연어 입력 (예: `어제 세븐일레븐 커피 65바트 카드`) | `/리포트` `/예산` `/구독` `/정산` `/저축` `/내보내기`",
-            "• 콜키퍼: 캡처 이미지 전송 | `/연락처` `/스팸` `/연락기록` `/팔로업` `/번역` `/요약`",
-            "• 비서: `/일정` `/브리핑` `/회고` `/습관` `/집중` `/메모` `/링크` `/유튜브` `/할일` `/디데이`",
-            "• 모니터링: `/서버` `/docker` `/헬스체크` `/ssl` `/토큰` `/로그` `/백업` `/wol`",
-            "• 생활/AI: `/날씨` `/목표가` `/단어` `/초안` `/식단` `/인사이트` `/status`",
+            "💡 명령어 없이 '메뉴'라고 입력하면 버튼으로 모든 기능을 사용할 수 있습니다!",
         ]
         return UnifiedReply(text="\n".join(lines))
 
