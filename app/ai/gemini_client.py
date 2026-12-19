@@ -4,7 +4,10 @@ import asyncio
 import base64
 import logging
 from typing import Any, TypeVar
+from urllib.parse import quote_plus
 
+import httpx
+from bs4 import BeautifulSoup
 from google import genai
 from pydantic import BaseModel
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -69,24 +72,39 @@ class GeminiService:
         assert last_exc is not None
         raise last_exc
 
-    async def generate_with_search(self, prompt: str, *, system_instruction: str | None = None) -> str:
-        """Use Gemini Google Search grounding, gracefully falling back to standard generation on 429/503."""
-        target_model = self.settings.gemini_model_fast
-        kwargs: dict[str, Any] = {
-            "model": target_model,
-            "input": prompt,
-            "tools": [{"type": "google_search"}],
-            "store": False,
-        }
-        if system_instruction:
-            kwargs["system_instruction"] = system_instruction
+    async def _fetch_free_web_snippets(self, query: str, max_items: int = 6) -> str:
+        """Fast, free live web search via DuckDuckGo Lite (0.5s, zero Gemini grounding quota)."""
+        url = f"https://lite.duckduckgo.com/lite/?q={quote_plus(query)}"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         try:
-            interaction = await asyncio.to_thread(self._create_interaction_sync, **kwargs)
-            await self._log_usage(target_model, interaction)
-            return (interaction.output_text or "").strip()
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+                resp = await client.get(url, headers=headers)
+                resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+            snippets = [td.get_text(" ", strip=True) for td in soup.select("td.result-snippet")][:max_items]
+            titles = [a.get_text(" ", strip=True) for a in soup.select("a.result-link")][:max_items]
+            lines = []
+            for i in range(max(len(titles), len(snippets))):
+                t = titles[i] if i < len(titles) else ""
+                s = snippets[i] if i < len(snippets) else ""
+                if t or s:
+                    lines.append(f"- {t}: {s}")
+            return "\n".join(lines)[:3000]
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Google Search grounding unavailable (%s); falling back to standard text.", exc)
-            return await self.generate_text(prompt, system_instruction=system_instruction)
+            logger.debug("Free web snippet fetch skipped: %s", exc)
+            return ""
+
+    async def generate_with_search(self, prompt: str, *, system_instruction: str | None = None) -> str:
+        """Fetch live web snippets for free (~0.5s, no 429 grounding limit) and synthesize with Gemini."""
+        # Extract concise search query from first line of prompt
+        first_line = prompt.strip().splitlines()[0][:120]
+        snippets = await self._fetch_free_web_snippets(first_line)
+        enriched_prompt = (
+            f"{prompt}\n\n"
+            + (f"[실시간 웹 검색 결과 참고]\n{snippets}\n\n" if snippets else "")
+            + "위 정보를 바탕으로 구체적인 수치와 핵심 내용을 한국어로 간결하게 정리하세요 (마크다운 ** 금지)."
+        )
+        return await self.generate_text(enriched_prompt, system_instruction=system_instruction)
 
     async def _log_usage(self, model: str, interaction: Any) -> None:
         try:
