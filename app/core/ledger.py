@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime
 from typing import Optional
 
@@ -28,19 +29,29 @@ FALLBACK_FX_TO_KRW = {
 }
 
 
+# 1-hour in-memory FX cache to keep expense logging instant (<1s)
+_FX_CACHE: dict[str, tuple[float, float]] = {}  # currency -> (rate_to_krw, expires_at)
+
+
 async def convert_to_krw(amount: float, currency: str) -> float:
-    """Feature #1: Real-time multi-currency FX conversion to KRW."""
+    """Feature #1: Real-time multi-currency FX conversion to KRW (with 1h cache)."""
     cur = (currency or "KRW").upper()
     if cur == "KRW":
         return round(amount, 0)
+    now = time.monotonic()
+    cached = _FX_CACHE.get(cur)
+    if cached and cached[1] > now:
+        return round(amount * cached[0], 0)
     settings = get_settings()
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=4.0) as client:
             resp = await client.get(f"{settings.exchange_rate_api_url}/{cur}")
             resp.raise_for_status()
             rates = resp.json().get("rates", {})
             if "KRW" in rates:
-                return round(amount * float(rates["KRW"]), 0)
+                rate = float(rates["KRW"])
+                _FX_CACHE[cur] = (rate, now + 3600)
+                return round(amount * rate, 0)
     except Exception as exc:  # noqa: BLE001
         logger.warning("FX API fallback used for %s: %s", cur, exc)
     return round(amount * FALLBACK_FX_TO_KRW.get(cur, 1.0), 0)

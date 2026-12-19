@@ -19,6 +19,7 @@ from app.security import is_owner, send_critical_telegram_alert
 
 logger = logging.getLogger(__name__)
 URL_RE = re.compile(r"https?://\S+")
+EXPENSE_FAST_RE = re.compile(r"\d[\d,]*\s*(원|바트|thb|달러|불|usd|엔|jpy|유로|eur|만원|천원)", re.IGNORECASE)
 
 
 async def _log_conversation(msg: UnifiedMessage, reply_text: str) -> None:
@@ -130,10 +131,18 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                 msg.text = f"/url {text}"
                 return await url_p.handle(msg)
 
-        # 7. Natural language intent routing via Gemini Structured Output (Core B)
+        # 7. Fast-path expense detection (1 Gemini call instead of 2 -> <1.5s reply!)
         if not text:
-            return UnifiedReply(text="무엇을 도와드릴까요? `/status`로 전체 기능을 확인하세요.")
+            return UnifiedReply(text="무엇을 도와드릴까요? `메뉴`를 눌러 전체 기능을 확인하세요.", buttons=[ActionButton("🏠 메인 메뉴", "menu:home")])
 
+        if EXPENSE_FAST_RE.search(text) and len(text) <= 120:
+            reply = await parse_and_record_nlp_expense(msg.platform, text)
+            if not reply.buttons:
+                reply.buttons = [ActionButton("📊 이번달 리포트", "act:report_month"), ActionButton("🏠 메인 메뉴", "menu:home")]
+            await _log_conversation(msg, reply.text)
+            return reply
+
+        # 8. Natural language intent routing via Gemini Structured Output (Core B)
         intent = await gemini_service.generate_structured(
             f"사용자 메시지 의도를 분류하세요:\n{text}",
             IntentClassification,
