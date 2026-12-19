@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Awaitable, Callable, Optional
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -46,6 +46,15 @@ class TelegramAdapter(MessengerAdapter):
             return
         await self.app.initialize()
         await self.app.start()
+        try:
+            await self.app.bot.set_my_commands(
+                [
+                    BotCommand("menu", "🏠 버튼 메인 메뉴 열기"),
+                    BotCommand("start", "🤖 비서 시작 / 메인 메뉴"),
+                ]
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("set_my_commands skipped: %s", exc)
         if self.settings.telegram_mode == "polling" and self.app.updater:
             await self.app.updater.start_polling(drop_pending_updates=True)
             logger.info("Telegram adapter started in LONG POLLING mode.")
@@ -82,10 +91,24 @@ class TelegramAdapter(MessengerAdapter):
             return
         markup = None
         if reply.buttons:
-            rows = [
-                [InlineKeyboardButton(btn.label, callback_data=btn.callback_data)]
-                for btn in reply.buttons
-            ]
+            # Clean 2-column grid; full-width row for navigation/cancel buttons
+            rows: list[list[InlineKeyboardButton]] = []
+            current_row: list[InlineKeyboardButton] = []
+            for btn in reply.buttons:
+                tg_btn = InlineKeyboardButton(btn.label, callback_data=btn.callback_data)
+                is_full_width = btn.callback_data in ("menu:home", "wiz:cancel") or len(btn.label) > 16
+                if is_full_width:
+                    if current_row:
+                        rows.append(current_row)
+                        current_row = []
+                    rows.append([tg_btn])
+                else:
+                    current_row.append(tg_btn)
+                    if len(current_row) == 2:
+                        rows.append(current_row)
+                        current_row = []
+            if current_row:
+                rows.append(current_row)
             markup = InlineKeyboardMarkup(rows)
 
         if reply.file_path:

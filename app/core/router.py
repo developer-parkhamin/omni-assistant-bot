@@ -3,13 +3,15 @@ from __future__ import annotations
 import logging
 import re
 
-from app.adapters.base import UnifiedMessage, UnifiedReply
+from app.adapters.base import ActionButton, UnifiedMessage, UnifiedReply
 from app.ai.gemini_client import gemini_service
 from app.ai.prompts import SYSTEM_ASSISTANT_PROMPT
 from app.ai.schemas import IntentClassification
 from app.config import get_settings
 from app.core.callkeeper import analyze_callkeeper_image, handle_callkeeper_callback
 from app.core.ledger import analyze_receipt_image, parse_and_record_nlp_expense
+from app.core.menu import build_home_menu, handle_menu_callback
+from app.core.wizard import clear_wizard, handle_wizard_input, has_active_wizard
 from app.database.models import ConversationLog
 from app.database.session import AsyncSessionLocal
 from app.plugins.base import registry
@@ -62,11 +64,25 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                     msg.text,
                 )
 
-        # 3. Interactive button callbacks (CallKeeper [발송]/[무시] 등)
+        # 3. Interactive button callbacks (Menu / Wizard / CallKeeper)
         if msg.callback_data:
             if msg.callback_data.startswith("ck:"):
                 return await handle_callkeeper_callback(msg.callback_data)
-            return UnifiedReply(text=f"처리할 수 없는 콜백: {msg.callback_data}")
+            if msg.callback_data.startswith(("menu:", "act:", "wiz:")):
+                return await handle_menu_callback(msg)
+            return UnifiedReply(text=f"처리할 수 없는 콜백: {msg.callback_data}", buttons=[ActionButton("🏠 메인 메뉴", "menu:home")])
+
+        # 3.5. Menu triggers (no slash commands required!)
+        clean_text = (msg.text or "").strip()
+        if clean_text.lower() in ("/start", "/menu", "메뉴", "홈", "시작", "menu", "home", "🏠 메인 메뉴"):
+            clear_wizard(msg.platform, msg.user_id)
+            return build_home_menu()
+
+        # 3.6. Active multi-step interactive input wizard
+        if clean_text and has_active_wizard(msg.platform, msg.user_id) and not clean_text.startswith("/"):
+            reply = await handle_wizard_input(msg)
+            await _log_conversation(msg, reply.text)
+            return reply
 
         # 4. Multimodal inputs (Image / Audio / Document)
         if msg.media_type == "image" and msg.media_bytes:
@@ -96,6 +112,8 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
         # 5. Explicit slash command dispatch to 50 modular plugins
         plugin_reply = await registry.dispatch_command(msg)
         if plugin_reply is not None:
+            if not plugin_reply.buttons:
+                plugin_reply.buttons = [ActionButton("🏠 메인 메뉴", "menu:home")]
             await _log_conversation(msg, plugin_reply.text)
             return plugin_reply
 
@@ -131,8 +149,10 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
             answer = await gemini_service.generate_text(
                 text, system_instruction=SYSTEM_ASSISTANT_PROMPT
             )
-            reply = UnifiedReply(text=answer)
+            reply = UnifiedReply(text=answer, buttons=[ActionButton("🏠 메인 메뉴", "menu:home")])
 
+        if not reply.buttons:
+            reply.buttons = [ActionButton("🏠 메인 메뉴", "menu:home")]
         await _log_conversation(msg, reply.text)
         return reply
 
