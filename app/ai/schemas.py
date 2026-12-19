@@ -72,6 +72,25 @@ class NaturalFlightRequest(BaseModel):
     notify_hour: Optional[int] = Field(default=None, description="Daily notification hour 0..23 KST if user wants recurring daily alerts, else null.")
 
 
+class CouponExtraction(BaseModel):
+    """Structured extraction from a gifticon / coffee coupon / voucher image."""
+
+    is_coupon: bool = Field(
+        description="True if the image is a gifticon, mobile coupon, coffee voucher (e.g. Mega Coffee, Starbucks), or discount barcode."
+    )
+    brand: Optional[str] = Field(default=None, description="Brand name (e.g. 메가커피, 스타벅스, 배민).")
+    title: Optional[str] = Field(default=None, description="Item or coupon name (e.g. 아이스 아메리카노).")
+    expires_on: Optional[str] = Field(default=None, description="Expiry date YYYY-MM-DD.")
+    code: Optional[str] = Field(default=None, description="Barcode or coupon number if visible.")
+
+
+class NaturalTrialCouponItem(BaseModel):
+    kind: Literal["trial", "coupon"] = Field(description="'trial' for free trial subscriptions, 'coupon' for gifticons/vouchers.")
+    brand: Optional[str] = Field(default=None, description="Brand or service name.")
+    title: str = Field(description="Concise title (e.g. 유튜브 프리미엄 무료체험, 메가커피 아메리카노).")
+    expires_on: str = Field(description="Expiry / conversion date YYYY-MM-DD calculated from today.")
+
+
 class IntentClassification(BaseModel):
     intent: Literal[
         "ledger_add",
@@ -81,6 +100,9 @@ class IntentClassification(BaseModel):
         "sub_add",
         "sub_cancel",
         "sub_list",
+        "trial_coupon_add",
+        "trial_coupon_list",
+        "trial_coupon_done",
         "flight_request",
         "fx_check",
         "phone_lookup",
@@ -89,4 +111,4 @@ class IntentClassification(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     country_hint: Optional[str] = Field(default=None, description="Country name if mentioned with a phone number.")
     phone_number: Optional[str] = Field(default=None, description="Phone number if present.")
-    target_name: Optional[str] = Field(default=None, description="Target subscription or item name to cancel/delete.")
+    target_name: Optional[str] = Field(default=None, description="Target subscription, trial, or coupon name to cancel/use.")

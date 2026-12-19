@@ -18,6 +18,12 @@ from app.ai.schemas import (
 )
 from app.config import get_settings
 from app.core.callkeeper import analyze_callkeeper_image, handle_callkeeper_callback
+from app.core.coupons import (
+    add_natural_trial_or_coupon,
+    analyze_coupon_image,
+    list_active_trials_coupons,
+    mark_trial_coupon_done,
+)
 from app.core.ledger import analyze_receipt_image, convert_to_krw, parse_and_record_nlp_expense
 from app.core.wizard import parse_and_add_natural_todo
 from app.database.models import ConversationLog, FlightWatch, Subscription, TodoItem
@@ -218,7 +224,8 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                     "버튼이나 명령어 없이 그냥 말하듯 보내시면 알아서 처리합니다:\n\n"
                     "• 💰 지출: `스타벅스 커피 4500원 카드` 또는 영수증 사진 전송 (구글 시트 자동 저장)\n"
                     "• ✅ 할 일: `내일 오후 3시 치과 예약` (구글 캘린더 자동 등록)\n"
-                    "• 🔁 구독: `넷플릭스 17000원 매월 15일 영업일 건너뛰고 구독 등록`\n"
+                    "• 🔁 구독: `넷플릭스 17000원 매월 15일 영업일 건너뛰고 구독 등록` / `넷플릭스 구독 취소`\n"
+                    "• ⏳ 무료체험·쿠폰: `유튜브 30일 무료체험` 또는 메가커피 등 기프티콘 사진 전송 (만료 자동 알림)\n"
                     "• ✈️ 항공편: `인천 방콕 1월 15일 항공편 가격 알려줘`\n"
                     "• 📞 번호 조회: 전화번호 입력 → 국가 선택 시 어떤 번호인지 조회\n"
                     "• ☀️ 매일 아침 8시(KST) 일정·할 일·환율·구독 종합 리포트 자동 발송!"
@@ -256,6 +263,9 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
                 "- sub_add: 정기 구독 등록 (예: 넷플릭스 매월 15일)\n"
                 "- sub_cancel: 구독 취소/해지/삭제 (예: 넷플릭스 구독 취소, ChatGPT 해지). target_name에 서비스명 추출\n"
                 "- sub_list: 구독 목록 조회\n"
+                "- trial_coupon_add: 무료 체험 등록 또는 쿠폰/기프티콘 등록 (예: 유튜브 30일 무료체험, 메가커피 쿠폰 2월 10일까지)\n"
+                "- trial_coupon_list: 무료 체험 / 쿠폰 / 기프티콘 목록 조회\n"
+                "- trial_coupon_done: 무료 체험 해지 완료 또는 쿠폰 사용 완료 (예: 메가커피 쿠폰 썼어, 유튜브 무료체험 해지함). target_name에 이름 추출\n"
                 "- flight_request: 항공편/비행기 가격 조회 또는 알림 등록\n"
                 "- fx_check: 환율 조회\n"
                 "- phone_lookup: 전화번호 조회 요청\n"
@@ -285,6 +295,12 @@ async def route_message(msg: UnifiedMessage) -> UnifiedReply:
         elif intent.intent == "sub_list":
             p = registry.get("f05_subscription_d3_alert")
             reply = await p.handle(UnifiedMessage(platform=msg.platform, user_id=msg.user_id, chat_id=msg.chat_id, text="/구독"))
+        elif intent.intent == "trial_coupon_add":
+            reply = await add_natural_trial_or_coupon(text)
+        elif intent.intent == "trial_coupon_list":
+            reply = await list_active_trials_coupons()
+        elif intent.intent == "trial_coupon_done":
+            reply = await mark_trial_coupon_done(text, intent.target_name)
         elif intent.intent == "flight_request":
             reply = await _handle_natural_flight(text)
         elif intent.intent == "fx_check":
@@ -324,11 +340,17 @@ async def _handle_image(msg: UnifiedMessage) -> UnifiedReply:
     assert msg.media_bytes is not None
     mime = msg.mime_type or "image/jpeg"
 
-    # Try Receipt first (most common), then CallKeeper, then general image analysis
+    # 1. Coupon / Gifticon check (Megacoffee, Starbucks, mobile vouchers)
+    cp_reply = await analyze_coupon_image(msg.media_bytes, mime)
+    if cp_reply is not None:
+        return cp_reply
+
+    # 2. Receipt / Payment screenshot
     rc_reply = await analyze_receipt_image(msg.platform, msg.media_bytes, mime)
     if rc_reply is not None:
         return rc_reply
 
+    # 3. CallKeeper missed call screenshot
     ck_reply = await analyze_callkeeper_image(msg.platform, msg.media_bytes, mime)
     if ck_reply is not None:
         return ck_reply

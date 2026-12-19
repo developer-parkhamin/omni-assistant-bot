@@ -117,6 +117,21 @@ class FlightWatch(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
+class TrialCoupon(Base):
+    """Free trials (해지 알림) & Gifticons/Coupons (유효기간 알림)."""
+
+    __tablename__ = "trials_coupons"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(20), default="coupon")  # trial / coupon
+    brand: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    title: Mapped[str] = mapped_column(String(200))
+    expires_on: Mapped[date] = mapped_column(Date, index=True)
+    code: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class SavingsGoal(Base):
     __tablename__ = "savings_goals"
 

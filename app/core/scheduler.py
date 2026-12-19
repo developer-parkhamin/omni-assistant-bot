@@ -14,7 +14,7 @@ from app.adapters.base import UnifiedMessage
 from app.ai.gemini_client import gemini_service
 from app.config import get_settings
 from app.core.ledger import convert_to_krw
-from app.database.models import CallKeeperEvent, Contact, FlightWatch, LedgerEntry, Subscription
+from app.database.models import CallKeeperEvent, Contact, FlightWatch, LedgerEntry, Subscription, TrialCoupon
 from app.database.session import AsyncSessionLocal
 from app.plugins.base import registry
 from app.plugins.monitoring import DbBackupPlugin, SslExpiryPlugin
@@ -114,6 +114,27 @@ async def job_subscription_alerts() -> None:
         await send_critical_telegram_alert("오늘 구독 결제일 알림 (D-Day)", "\n".join(due_today))
     if due_d3:
         await send_critical_telegram_alert("구독 결제 예정 알림 (D-3)", "\n".join(due_d3))
+
+
+async def job_trial_coupon_expiry_check() -> None:
+    """Daily 09:00 KST alert for expiring free trials (D-3, D-1, D-Day) & gifticons/coupons (D-7, D-3, D-1, D-Day)."""
+    tz = ZoneInfo(get_settings().default_timezone)
+    today = datetime.now(tz).date()
+    async with AsyncSessionLocal() as session:
+        rows = (await session.execute(select(TrialCoupon).where(TrialCoupon.used.is_(False)))).scalars().all()
+
+    alerts: list[str] = []
+    for r in rows:
+        diff = (r.expires_on - today).days
+        if r.kind == "trial" and diff in (3, 1, 0):
+            when = "오늘 유료 결제 전환!" if diff == 0 else f"D-{diff} (곧 유료 전환)"
+            alerts.append(f"⏳ [무료체험 해지 주의] {r.title} — {when} ({r.expires_on})")
+        elif r.kind == "coupon" and diff in (7, 3, 1, 0):
+            when = "오늘 만료!" if diff == 0 else f"D-{diff}"
+            alerts.append(f"🎟️ [쿠폰 만료 임박] {r.title} — {when} ({r.expires_on})")
+
+    if alerts:
+        await send_critical_telegram_alert("박하민 AI 비서 만료/해지 알림", "\n".join(alerts))
 
 
 async def job_flight_watch_hourly() -> None:
@@ -227,6 +248,7 @@ def start_scheduler() -> None:
 
     scheduler.add_job(job_morning_briefing, "cron", hour=8, minute=0, timezone=tz, id="morning_briefing", replace_existing=True)
     scheduler.add_job(job_subscription_alerts, "cron", hour=9, minute=0, timezone=tz, id="sub_alerts", replace_existing=True)
+    scheduler.add_job(job_trial_coupon_expiry_check, "cron", hour=9, minute=1, timezone=tz, id="trial_coupon_alerts", replace_existing=True)
     scheduler.add_job(job_birthday_d1_check, "cron", hour=9, minute=5, timezone=tz, id="bday_d1", replace_existing=True)
     scheduler.add_job(job_daily_expense_report, "cron", hour=22, minute=0, timezone=tz, id="daily_expense", replace_existing=True)
     scheduler.add_job(job_flight_watch_hourly, "cron", minute=0, timezone=tz, id="flight_hourly", replace_existing=True)
