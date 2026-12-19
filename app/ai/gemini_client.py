@@ -230,6 +230,37 @@ class GeminiService:
         await self._log_usage(target_model, interaction)
         return (interaction.output_text or "").strip()
 
+    async def generate_image_bytes(self, prompt: str, aspect_ratio: str = "1:1") -> bytes:
+        """Generate an image via Gemini Nano Banana image models."""
+        for img_model in ("gemini-3.1-flash-lite-image", "gemini-nano-banana-2.1"):
+            try:
+                interaction = await asyncio.to_thread(
+                    self.client.interactions.create,
+                    model=img_model,
+                    input=prompt,
+                    response_modalities=["image"],
+                    response_format={"type": "image", "aspect_ratio": aspect_ratio},
+                    store=False,
+                )
+                if getattr(interaction, "output_image", None) and interaction.output_image.data:
+                    return base64.b64decode(interaction.output_image.data)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Image gen failed on %s: %s", img_model, exc)
+        raise RuntimeError("이미지 생성 모델 호출에 실패했습니다.")
+
+    async def generate_tts_bytes(self, text: str) -> bytes:
+        """Generate speech audio (WAV) via Gemini 3.8 Flash Lite TTS."""
+        interaction = await asyncio.to_thread(
+            self.client.interactions.create,
+            model="gemini-3.8-flash-lite-tts",
+            input=text,
+            response_modalities=["audio"],
+            store=False,
+        )
+        if getattr(interaction, "output_audio", None) and interaction.output_audio.data:
+            return base64.b64decode(interaction.output_audio.data)
+        raise RuntimeError("음성 생성(TTS) 모델 호출에 실패했습니다.")
+
 
 gemini_service = GeminiService()
 

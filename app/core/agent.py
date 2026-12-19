@@ -3,12 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
+import httpx
+from bs4 import BeautifulSoup
 from sqlalchemy import func, select
+from youtube_transcript_api import YouTubeTranscriptApi
 
 from app.adapters.base import UnifiedReply
 from app.ai.gemini_client import gemini_service
@@ -217,6 +223,67 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "name": "web_search",
+        "description": "구글 실시간 웹 검색을 수행해 최신 뉴스, 날씨, 가격, 항공권, 맛집, 주식, 정보 등을 직접 찾아옵니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "검색할 질문 또는 키워드"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "generate_image",
+        "description": "Gemini 이미지 생성(Nano Banana)으로 사용자가 요청한 그림/일러스트/로고/사진을 생성해 전송합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "생성할 이미지에 대한 상세 설명 (영어 또는 한국어)"},
+                "aspect_ratio": {"type": "string", "description": "비율 (1:1, 16:9, 9:16, 4:3). 기본 1:1"},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "generate_voice_tts",
+        "description": "Gemini TTS로 텍스트를 자연스러운 음성(오디오 파일)으로 읽어 전송합니다. (한국어/영어/태국어 등)",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "음성으로 읽어줄 문장"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "summarize_webpage",
+        "description": "웹페이지 URL의 본문을 직접 읽어 핵심 내용을 요약합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "요약할 웹페이지 URL"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "summarize_youtube",
+        "description": "YouTube 영상 링크의 자막을 추출해 핵심 내용을 요약합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "YouTube 영상 URL"},
+            },
+            "required": ["url"],
+        },
+    },
 ]
 
 
@@ -370,6 +437,12 @@ async def _execute_tool(name: str, args: dict[str, Any], platform: str, side_eff
                 )
                 await session.commit()
                 saved = True
+        # Actively search real-time flight prices using Google Search grounding so the user never has to search manually
+        live_flight_report = await gemini_service.generate_with_search(
+            f"노선: {origin} -> {dest}, 날짜: {travel_date}, 목표가: {target:,.0f}원.\n"
+            f"현재 검색되는 실제 항공편 최저가 가격대(원화 KRW 기준), 주요 직항/경유 항공사별 대략적 가격, 출발/소요시간을 구체적으로 조사해서 한국어로 정리하세요.\n"
+            f"절대 '직접 구글 플라이트에서 검색하세요'라고 말하지 말고, 검색된 최신 가격 수치와 항공사 정보를 직접 알려주세요."
+        )
         q_url = f"https://www.google.com/travel/flights?q={quote_plus(f'Flights from {origin} to {dest} on {travel_date}')}"
         return json.dumps(
             {
@@ -378,7 +451,8 @@ async def _execute_tool(name: str, args: dict[str, Any], platform: str, side_eff
                 "target_price_krw": target,
                 "daily_alert_saved": saved,
                 "notify_hour_kst": notify_hour,
-                "google_flights_url": q_url,
+                "live_flight_prices": live_flight_report,
+                "booking_link": q_url,
             },
             ensure_ascii=False,
         )
@@ -485,6 +559,55 @@ async def _execute_tool(name: str, args: dict[str, Any], platform: str, side_eff
         jpy = await convert_to_krw(100.0, "JPY")
         return json.dumps({"USD_to_KRW": usd, "THB_to_KRW": thb, "100JPY_to_KRW": jpy}, ensure_ascii=False)
 
+    if name == "web_search":
+        q = str(args.get("query", ""))
+        result = await gemini_service.generate_with_search(
+            f"다음 질문에 대해 실시간 웹 검색을 통해 최신 정보를 정확하고 간결하게 한국어로 답하세요 (마크다운 ** 기호 금지):\n{q}"
+        )
+        return result
+
+    if name == "generate_image":
+        prompt = str(args.get("prompt", ""))
+        ratio = str(args.get("aspect_ratio", "1:1"))
+        img_bytes = await gemini_service.generate_image_bytes(prompt, aspect_ratio=ratio)
+        out_dir = Path("/app/data/generated") if Path("/app/data").exists() else Path("data/generated")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        img_path = out_dir / f"gen_{int(time.time())}.png"
+        img_path.write_bytes(img_bytes)
+        side_effects["photo_path"] = str(img_path)
+        return json.dumps({"status": "generated", "prompt": prompt}, ensure_ascii=False)
+
+    if name == "generate_voice_tts":
+        text_to_speak = str(args.get("text", ""))
+        wav_bytes = await gemini_service.generate_tts_bytes(text_to_speak)
+        out_dir = Path("/app/data/generated") if Path("/app/data").exists() else Path("data/generated")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        audio_path = out_dir / f"tts_{int(time.time())}.wav"
+        audio_path.write_bytes(wav_bytes)
+        side_effects["audio_path"] = str(audio_path)
+        return json.dumps({"status": "generated_audio", "text": text_to_speak}, ensure_ascii=False)
+
+    if name == "summarize_webpage":
+        url = str(args.get("url", ""))
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        title = (soup.title.string.strip() if soup.title and soup.title.string else url)[:200]
+        body = " ".join(p.get_text(" ", strip=True) for p in soup.find_all(["p", "h1", "h2", "li"]))[:5000]
+        return json.dumps({"title": title, "content": body}, ensure_ascii=False)
+
+    if name == "summarize_youtube":
+        url = str(args.get("url", ""))
+        m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
+        if not m:
+            return json.dumps({"error": "유효한 YouTube URL이 아닙니다."}, ensure_ascii=False)
+        transcript = await asyncio.to_thread(
+            lambda: YouTubeTranscriptApi.get_transcript(m.group(1), languages=["ko", "en", "th"])
+        )
+        full_text = " ".join(c["text"] for c in transcript)[:6000]
+        return json.dumps({"video_id": m.group(1), "transcript": full_text}, ensure_ascii=False)
+
     return json.dumps({"error": f"Unknown tool: {name}"}, ensure_ascii=False)
 
 
@@ -494,11 +617,11 @@ async def run_gemini_agent(user_text: str, platform: str) -> UnifiedReply:
     now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M (%A)")
     system_prompt = (
         f"당신은 '박하민 AI 비서'입니다. 현재 시각(KST): {now_str}.\n"
-        f"- 사용자가 가계부, 할 일(등록/조회/삭제), 구독(등록/조회/취소), 항공편(조회/알림등록/목록/삭제), "
-        f"무료체험·쿠폰(등록/조회/해지·사용완료), 환율 등 어떤 요청을 하든 제공된 도구를 적극 호출해 정확히 처리하세요.\n"
-        f"- 여러 요청이 섞여 있으면 필요한 도구를 모두 호출하세요.\n"
-        f"- 항공편 조회 시 도구에서 반환한 google_flights_url 링크와 예상 가격대/항공사 정보를 함께 친절히 안내하세요.\n"
-        f"- 답변은 한국어로 간결하고 보기 좋게 정리하세요."
+        f"- 사용자가 가계부, 할 일(등록/조회/삭제), 구독(등록/조회/취소), 항공편(실시간 가격조회/알림등록/목록/삭제), "
+        f"무료체험·쿠폰(등록/조회/최적쿠폰 추천/완료), 환율, 실시간 웹 검색, 이미지 생성, 음성 읽기(TTS), 웹/유튜브 요약 등 "
+        f"어떤 요청을 하든 제공된 도구를 적극 호출해 직접 해결하세요.\n"
+        f"- 항공편 조회 시 '구글 플라이트에서 직접 확인하세요' 같은 말은 절대 하지 말고, 도구가 찾아온 실시간 가격대와 항공사 정보를 직접 정리해 알려주세요.\n"
+        f"- 답변에 ** (별표 마크다운) 기호를 절대 쓰지 마세요. 깔끔한 일반 텍스트와 이모지·줄바꿈만 사용하세요."
     )
 
     model = get_settings().gemini_model_fast
@@ -553,6 +676,7 @@ async def run_gemini_agent(user_text: str, platform: str) -> UnifiedReply:
     return UnifiedReply(
         text=reply_text,
         photo_path=side_effects.get("photo_path"),
+        audio_path=side_effects.get("audio_path"),
         coupon_timer_id=side_effects.get("coupon_timer_id"),
         coupon_timer_title=side_effects.get("coupon_timer_title"),
     )

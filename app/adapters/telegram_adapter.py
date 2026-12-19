@@ -17,7 +17,7 @@ from telegram.ext import (
     filters,
 )
 
-from app.adapters.base import MessengerAdapter, UnifiedMessage, UnifiedReply
+from app.adapters.base import MessengerAdapter, UnifiedMessage, UnifiedReply, clean_plain_text
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -110,29 +110,42 @@ class TelegramAdapter(MessengerAdapter):
             # Remove any previously shown bottom keyboard for clean natural-language chat
             markup = ReplyKeyboardRemove()
 
+        clean_text = clean_plain_text(reply.text)
+
         if reply.photo_path:
             try:
                 with open(reply.photo_path, "rb") as f:
                     await self.app.bot.send_photo(
                         chat_id=int(chat_id),
                         photo=f,
-                        caption=reply.text[:1000],
+                        caption=clean_text[:1000],
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("send_photo failed (%s); falling back to text.", exc)
-                await self.app.bot.send_message(chat_id=int(chat_id), text=reply.text[:4096])
+                await self.app.bot.send_message(chat_id=int(chat_id), text=clean_text[:4096])
+        elif reply.audio_path:
+            try:
+                with open(reply.audio_path, "rb") as f:
+                    await self.app.bot.send_audio(
+                        chat_id=int(chat_id),
+                        audio=f,
+                        caption=clean_text[:1000],
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("send_audio failed (%s); falling back to text.", exc)
+                await self.app.bot.send_message(chat_id=int(chat_id), text=clean_text[:4096])
         elif reply.file_path:
             with open(reply.file_path, "rb") as f:
                 await self.app.bot.send_document(
                     chat_id=int(chat_id),
                     document=f,
-                    caption=reply.text[:1000],
+                    caption=clean_text[:1000],
                     reply_markup=markup,
                 )
         else:
             await self.app.bot.send_message(
                 chat_id=int(chat_id),
-                text=reply.text[:4096],
+                text=clean_text[:4096],
                 reply_markup=markup,
             )
 

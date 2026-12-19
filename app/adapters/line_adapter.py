@@ -5,7 +5,7 @@ from typing import Optional
 
 import httpx
 
-from app.adapters.base import MessengerAdapter, UnifiedMessage, UnifiedReply
+from app.adapters.base import MessengerAdapter, UnifiedMessage, UnifiedReply, clean_plain_text
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ class LineAdapter(MessengerAdapter):
         if not self.settings.line_channel_access_token:
             return
 
-        msg_obj: dict = {"type": "text", "text": reply.text[:4900]}
+        msg_obj: dict = {"type": "text", "text": clean_plain_text(reply.text)[:4900]}
         if reply.buttons:
             msg_obj["quickReply"] = {
                 "items": [

@@ -1,8 +1,18 @@
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Literal, Optional
+
+
+def clean_plain_text(text: str) -> str:
+    """Remove raw markdown symbols like **, __, ### so Telegram/LINE text looks clean."""
+    if not text:
+        return ""
+    cleaned = text.replace("**", "").replace("__", "")
+    cleaned = re.sub(r"^#{1,6}\s+", "", cleaned, flags=re.MULTILINE)
+    return cleaned.strip()
 
 
 @dataclass
@@ -35,6 +45,7 @@ class UnifiedReply:
     buttons: list[ActionButton] = field(default_factory=list)
     file_path: Optional[str] = None
     photo_path: Optional[str] = None
+    audio_path: Optional[str] = None
     coupon_timer_id: Optional[int] = None
     coupon_timer_title: Optional[str] = None
 
