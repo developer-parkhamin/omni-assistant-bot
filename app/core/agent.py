@@ -1,0 +1,514 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import date, datetime, timedelta
+from typing import Any
+from urllib.parse import quote_plus
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+
+from app.adapters.base import UnifiedReply
+from app.ai.gemini_client import gemini_service
+from app.ai.schemas import LedgerItem
+from app.config import get_settings
+from app.core.calendar_sync import sync_event_to_google_calendar
+from app.core.ledger import convert_to_krw, save_ledger_items
+from app.database.models import (
+    CalendarEvent,
+    FlightWatch,
+    LedgerEntry,
+    Subscription,
+    TodoItem,
+    TrialCoupon,
+)
+from app.database.session import AsyncSessionLocal
+
+logger = logging.getLogger(__name__)
+
+TOOL_DECLARATIONS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "record_expense",
+        "description": "가계부에 지출 또는 수입을 기록하고 구글 시트에 자동 저장합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "merchant": {"type": "string", "description": "가맹점 또는 지출처 (예: 스타벅스, 세븐일레븐)"},
+                "amount": {"type": "number", "description": "금액 숫자"},
+                "currency": {"type": "string", "description": "통화 코드 (KRW, THB, USD, JPY). 기본 KRW"},
+                "category": {"type": "string", "description": "카테고리 (식비, 카페, 교통, 구독, 쇼핑, 생활, 기타)"},
+                "payment_method": {"type": "string", "description": "결제수단 (카드, 현금, 계좌이체 등). 기본 카드"},
+                "occurred_on": {"type": "string", "description": "발생 날짜 YYYY-MM-DD"},
+                "item_name": {"type": "string", "description": "세부 품목명 (선택)"},
+                "entry_type": {"type": "string", "enum": ["expense", "income"], "description": "지출(expense) 또는 수입(income)"},
+            },
+            "required": ["merchant", "amount"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_expense_report",
+        "description": "오늘, 최근 7일, 또는 이번 달의 지출 내역과 합계를 조회합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "period": {"type": "string", "enum": ["today", "week", "month"], "description": "조회 기간 (기본 month)"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_todo",
+        "description": "할 일 또는 일정을 등록하고 구글 캘린더에도 자동 추가합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "할 일 또는 일정 제목"},
+                "due_iso": {"type": "string", "description": "일시 YYYY-MM-DDTHH:MM (날짜/시간이 있을 때)"},
+                "duration_minutes": {"type": "integer", "description": "소요 시간(분), 기본 60"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_todos",
+        "description": "남아 있는 모든 할 일/일정 목록을 ID와 함께 조회합니다.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "delete_or_complete_todo",
+        "description": "특정 할 일을 삭제하거나 완료 처리합니다. ID 숫자 또는 제목 키워드로 찾을 수 있습니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "삭제/완료할 할 일의 ID 또는 제목 키워드 (예: '치과', '3', '전체')"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_subscription",
+        "description": "정기 구독을 등록합니다. 주말일 때 다음 영업일로 건너뛰기 옵션도 지원합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "구독 서비스명 (예: 넷플릭스, ChatGPT)"},
+                "amount": {"type": "number", "description": "월 결제 금액"},
+                "currency": {"type": "string", "description": "통화 코드 (KRW, USD, THB, JPY). 기본 KRW"},
+                "billing_day": {"type": "integer", "description": "매월 결제일 (1~31)"},
+                "skip_weekends": {"type": "boolean", "description": "주말일 경우 다음 영업일로 알림 이동 여부"},
+            },
+            "required": ["name", "amount", "billing_day"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_subscriptions",
+        "description": "현재 활성화된 정기 구독 목록을 모두 조회합니다.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "cancel_subscription",
+        "description": "등록된 정기 구독을 취소/해지/삭제합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "취소할 구독 서비스명 (예: 넷플릭스)"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "search_and_watch_flight",
+        "description": "항공편 가격을 조회하고 Google Flights 직링크를 제공하며, 알림 시각(notify_hour)이 주어지면 매일 자동 알림도 등록합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "origin": {"type": "string", "description": "출발 공항 IATA 코드 (인천=ICN, 김포=GMP, 방콕=BKK)"},
+                "destination": {"type": "string", "description": "도착 공항 IATA 코드 (방콕=BKK, 도쿄=NRT, 오사카=KIX, 인천=ICN)"},
+                "travel_date": {"type": "string", "description": "출발 날짜 YYYY-MM-DD"},
+                "target_price_krw": {"type": "number", "description": "목표가(원), 없으면 0"},
+                "notify_hour": {"type": "integer", "description": "매일 알림 받을 시각(0~23 KST). 알림 등록 원할 때만 입력"},
+            },
+            "required": ["origin", "destination", "travel_date"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_flight_watches",
+        "description": "현재 등록된 항공편 가격 알림 목록을 모두 조회합니다.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "delete_flight_watch",
+        "description": "등록된 항공편 가격 알림을 삭제/취소합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "삭제할 항공편 ID 또는 노선 키워드 (예: 'BKK', '1', '전체')"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_trial_or_coupon",
+        "description": "무료 체험(결제 전환 방지 알림) 또는 기프티콘/쿠폰(유효기간 알림)을 등록합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["trial", "coupon"], "description": "무료체험(trial) 또는 쿠폰(coupon)"},
+                "title": {"type": "string", "description": "서비스명 또는 쿠폰명"},
+                "expires_on": {"type": "string", "description": "만료/결제전환일 YYYY-MM-DD"},
+                "brand": {"type": "string", "description": "브랜드명 (선택)"},
+            },
+            "required": ["kind", "title", "expires_on"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_trials_coupons",
+        "description": "등록된 무료 체험 및 미사용 기프티콘/쿠폰 목록을 조회합니다.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "complete_trial_or_coupon",
+        "description": "무료 체험 해지 완료 또는 쿠폰 사용 완료 처리합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "완료/해지할 항목 이름"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_exchange_rates",
+        "description": "실시간 주요 환율(USD, THB, JPY -> KRW)을 조회하거나 특정 외화 금액을 원화로 환산합니다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "amount": {"type": "number", "description": "환산할 금액 (생략 시 주요 환율 요약)"},
+                "currency": {"type": "string", "description": "통화 코드 (USD, THB, JPY, EUR)"},
+            },
+        },
+    },
+]
+
+
+async def _execute_tool(name: str, args: dict[str, Any], platform: str) -> str:
+    today = date.today()
+    tz = ZoneInfo(get_settings().default_timezone)
+    now = datetime.now(tz)
+
+    if name == "record_expense":
+        item = LedgerItem(
+            merchant=str(args.get("merchant", "기타")),
+            item_name=args.get("item_name"),
+            category=str(args.get("category", "기타")),
+            amount=float(args.get("amount", 0)),
+            currency=str(args.get("currency", "KRW")).upper(),
+            payment_method=str(args.get("payment_method", "카드")),
+            occurred_on=str(args.get("occurred_on") or today.isoformat()),
+            entry_type=args.get("entry_type", "expense"),
+            is_fixed_cost=bool(args.get("is_fixed_cost", False)),
+        )
+        rep = await save_ledger_items(platform, [item])
+        return rep.text
+
+    if name == "get_expense_report":
+        period = args.get("period", "month")
+        start = today if period == "today" else (today - timedelta(days=7) if period == "week" else today.replace(day=1))
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(
+                    select(LedgerEntry.category, func.sum(LedgerEntry.amount_krw))
+                    .where(LedgerEntry.entry_type == "expense", LedgerEntry.occurred_on >= start)
+                    .group_by(LedgerEntry.category)
+                )
+            ).all()
+        if not rows:
+            return json.dumps({"period": period, "total_krw": 0, "categories": []}, ensure_ascii=False)
+        total = sum(r[1] for r in rows)
+        return json.dumps(
+            {
+                "period": period,
+                "total_krw": round(total),
+                "categories": [{"category": c, "amount_krw": round(a)} for c, a in sorted(rows, key=lambda x: -x[1])],
+            },
+            ensure_ascii=False,
+        )
+
+    if name == "add_todo":
+        title = str(args["title"])
+        due_iso = args.get("due_iso")
+        duration = int(args.get("duration_minutes") or 60)
+        due_dt = None
+        if due_iso:
+            try:
+                due_dt = datetime.fromisoformat(str(due_iso))
+            except ValueError:
+                due_dt = None
+        async with AsyncSessionLocal() as session:
+            todo = TodoItem(title=title, priority=2, due_at=due_dt)
+            session.add(todo)
+            if due_dt:
+                session.add(CalendarEvent(title=title, start_at=due_dt))
+            await session.commit()
+            await session.refresh(todo)
+        cal_dt = due_dt or (now.replace(tzinfo=None, minute=0, second=0, microsecond=0) + timedelta(hours=1))
+        cal_ok = await sync_event_to_google_calendar(title=title, start_at=cal_dt, duration_minutes=duration)
+        return json.dumps(
+            {"id": todo.id, "title": title, "due": due_dt.isoformat() if due_dt else None, "google_calendar_synced": cal_ok},
+            ensure_ascii=False,
+        )
+
+    if name == "list_todos":
+        async with AsyncSessionLocal() as session:
+            todos = (
+                await session.execute(
+                    select(TodoItem)
+                    .where(TodoItem.done.is_(False))
+                    .order_by(TodoItem.due_at.asc().nulls_last(), TodoItem.id.asc())
+                )
+            ).scalars().all()
+        return json.dumps(
+            [{"id": t.id, "title": t.title, "due": t.due_at.strftime("%Y-%m-%d %H:%M") if t.due_at else None} for t in todos],
+            ensure_ascii=False,
+        )
+
+    if name == "delete_or_complete_todo":
+        q = str(args.get("query", "")).strip()
+        async with AsyncSessionLocal() as session:
+            todos = (await session.execute(select(TodoItem).where(TodoItem.done.is_(False)))).scalars().all()
+            if q in ("전체", "모두", "all"):
+                matched = todos
+            elif q.isdigit():
+                matched = [t for t in todos if t.id == int(q)]
+            else:
+                matched = [t for t in todos if q.lower() in t.title.lower() or t.title.lower() in q.lower()]
+            for t in matched:
+                t.done = True
+            await session.commit()
+        return json.dumps({"deleted_count": len(matched), "deleted": [t.title for t in matched]}, ensure_ascii=False)
+
+    if name == "add_subscription":
+        async with AsyncSessionLocal() as session:
+            sub = Subscription(
+                name=str(args["name"]),
+                amount=float(args["amount"]),
+                currency=str(args.get("currency", "KRW")).upper(),
+                billing_day=max(1, min(31, int(args["billing_day"]))),
+                skip_weekends=bool(args.get("skip_weekends", False)),
+            )
+            session.add(sub)
+            await session.commit()
+        return json.dumps(
+            {"status": "saved", "name": sub.name, "amount": sub.amount, "currency": sub.currency, "billing_day": sub.billing_day, "skip_weekends": sub.skip_weekends},
+            ensure_ascii=False,
+        )
+
+    if name == "list_subscriptions":
+        async with AsyncSessionLocal() as session:
+            subs = (await session.execute(select(Subscription).where(Subscription.active.is_(True)))).scalars().all()
+        return json.dumps(
+            [{"id": s.id, "name": s.name, "amount": s.amount, "currency": s.currency, "billing_day": s.billing_day, "skip_weekends": s.skip_weekends} for s in subs],
+            ensure_ascii=False,
+        )
+
+    if name == "cancel_subscription":
+        q = str(args.get("name", "")).lower()
+        async with AsyncSessionLocal() as session:
+            subs = (await session.execute(select(Subscription).where(Subscription.active.is_(True)))).scalars().all()
+            matched = [s for s in subs if q in s.name.lower() or s.name.lower() in q]
+            for s in matched:
+                s.active = False
+            await session.commit()
+        return json.dumps({"cancelled": [s.name for s in matched]}, ensure_ascii=False)
+
+    if name == "search_and_watch_flight":
+        origin = str(args["origin"]).upper()
+        dest = str(args["destination"]).upper()
+        travel_date = str(args["travel_date"])
+        target = float(args.get("target_price_krw") or 0)
+        notify_hour = args.get("notify_hour")
+        route = f"{origin}-{dest}"
+        saved = False
+        if notify_hour is not None:
+            async with AsyncSessionLocal() as session:
+                session.add(
+                    FlightWatch(
+                        route=route,
+                        travel_date=travel_date,
+                        target_price_krw=target,
+                        notify_hour=max(0, min(23, int(notify_hour))),
+                    )
+                )
+                await session.commit()
+                saved = True
+        q_url = f"https://www.google.com/travel/flights?q={quote_plus(f'Flights from {origin} to {dest} on {travel_date}')}"
+        return json.dumps(
+            {
+                "route": route,
+                "travel_date": travel_date,
+                "target_price_krw": target,
+                "daily_alert_saved": saved,
+                "notify_hour_kst": notify_hour,
+                "google_flights_url": q_url,
+            },
+            ensure_ascii=False,
+        )
+
+    if name == "list_flight_watches":
+        async with AsyncSessionLocal() as session:
+            watches = (await session.execute(select(FlightWatch).where(FlightWatch.active.is_(True)))).scalars().all()
+        return json.dumps(
+            [
+                {
+                    "id": w.id,
+                    "route": w.route,
+                    "travel_date": w.travel_date,
+                    "target_price_krw": w.target_price_krw,
+                    "notify_hour_kst": w.notify_hour,
+                    "google_flights_url": f"https://www.google.com/travel/flights?q={quote_plus(f'Flights {w.route} {w.travel_date}')}",
+                }
+                for w in watches
+            ],
+            ensure_ascii=False,
+        )
+
+    if name == "delete_flight_watch":
+        q = str(args.get("query", "")).strip()
+        async with AsyncSessionLocal() as session:
+            watches = (await session.execute(select(FlightWatch).where(FlightWatch.active.is_(True)))).scalars().all()
+            if q in ("전체", "모두", "all"):
+                matched = watches
+            elif q.isdigit():
+                matched = [w for w in watches if w.id == int(q)]
+            else:
+                matched = [w for w in watches if q.lower() in w.route.lower() or q.lower() in w.travel_date.lower()]
+            for w in matched:
+                w.active = False
+            await session.commit()
+        return json.dumps({"deleted": [f"{w.route} ({w.travel_date})" for w in matched]}, ensure_ascii=False)
+
+    if name == "add_trial_or_coupon":
+        exp = datetime.strptime(str(args["expires_on"]), "%Y-%m-%d").date()
+        async with AsyncSessionLocal() as session:
+            row = TrialCoupon(
+                kind=str(args.get("kind", "trial")),
+                brand=args.get("brand"),
+                title=str(args["title"]),
+                expires_on=exp,
+            )
+            session.add(row)
+            await session.commit()
+        return json.dumps({"status": "saved", "kind": row.kind, "title": row.title, "expires_on": row.expires_on.isoformat(), "dday": (exp - today).days}, ensure_ascii=False)
+
+    if name == "list_trials_coupons":
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(select(TrialCoupon).where(TrialCoupon.used.is_(False)).order_by(TrialCoupon.expires_on.asc()))
+            ).scalars().all()
+        return json.dumps(
+            [{"id": r.id, "kind": r.kind, "title": r.title, "expires_on": r.expires_on.isoformat(), "dday": (r.expires_on - today).days} for r in rows],
+            ensure_ascii=False,
+        )
+
+    if name == "complete_trial_or_coupon":
+        q = str(args.get("name", "")).lower()
+        async with AsyncSessionLocal() as session:
+            rows = (await session.execute(select(TrialCoupon).where(TrialCoupon.used.is_(False)))).scalars().all()
+            matched = [r for r in rows if q in r.title.lower() or (r.brand and q in r.brand.lower())]
+            for r in matched:
+                r.used = True
+            await session.commit()
+        return json.dumps({"completed": [r.title for r in matched]}, ensure_ascii=False)
+
+    if name == "get_exchange_rates":
+        if args.get("amount") and args.get("currency"):
+            amt = float(args["amount"])
+            cur = str(args["currency"]).upper()
+            krw = await convert_to_krw(amt, cur)
+            return json.dumps({"amount": amt, "currency": cur, "krw": krw}, ensure_ascii=False)
+        usd = await convert_to_krw(1.0, "USD")
+        thb = await convert_to_krw(1.0, "THB")
+        jpy = await convert_to_krw(100.0, "JPY")
+        return json.dumps({"USD_to_KRW": usd, "THB_to_KRW": thb, "100JPY_to_KRW": jpy}, ensure_ascii=False)
+
+    return json.dumps({"error": f"Unknown tool: {name}"}, ensure_ascii=False)
+
+
+async def run_gemini_agent(user_text: str, platform: str) -> UnifiedReply:
+    """Universal Gemini Function-Calling agent loop supporting any natural-language request."""
+    tz = ZoneInfo(get_settings().default_timezone)
+    now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M (%A)")
+    system_prompt = (
+        f"당신은 '박하민 AI 비서'입니다. 현재 시각(KST): {now_str}.\n"
+        f"- 사용자가 가계부, 할 일(등록/조회/삭제), 구독(등록/조회/취소), 항공편(조회/알림등록/목록/삭제), "
+        f"무료체험·쿠폰(등록/조회/해지·사용완료), 환율 등 어떤 요청을 하든 제공된 도구를 적극 호출해 정확히 처리하세요.\n"
+        f"- 여러 요청이 섞여 있으면 필요한 도구를 모두 호출하세요.\n"
+        f"- 항공편 조회 시 도구에서 반환한 google_flights_url 링크와 예상 가격대/항공사 정보를 함께 친절히 안내하세요.\n"
+        f"- 답변은 한국어로 간결하고 보기 좋게 정리하세요."
+    )
+
+    model = get_settings().gemini_model_fast
+    interaction = await asyncio.to_thread(
+        gemini_service._create_interaction_sync,
+        model=model,
+        input=user_text,
+        system_instruction=system_prompt,
+        tools=TOOL_DECLARATIONS,
+        store=True,
+    )
+    await gemini_service._log_usage(model, interaction)
+
+    # Multi-step tool execution loop (up to 4 tool rounds)
+    for _ in range(4):
+        fn_calls = [s for s in (getattr(interaction, "steps", None) or []) if getattr(s, "type", None) == "function_call"]
+        if not fn_calls:
+            break
+
+        tool_results = []
+        for fc in fn_calls:
+            fn_name = fc.name
+            fn_args = fc.arguments or {}
+            logger.info("Agent tool call: %s(%s)", fn_name, fn_args)
+            try:
+                res_str = await _execute_tool(fn_name, fn_args, platform)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Tool %s failed: %s", fn_name, exc)
+                res_str = json.dumps({"error": str(exc)}, ensure_ascii=False)
+            tool_results.append(
+                {
+                    "type": "function_result",
+                    "call_id": fc.id,
+                    "name": fn_name,
+                    "result": res_str,
+                }
+            )
+
+        interaction = await asyncio.to_thread(
+            gemini_service._create_interaction_sync,
+            model=model,
+            previous_interaction_id=interaction.id,
+            input=tool_results,
+            system_instruction=system_prompt,
+            tools=TOOL_DECLARATIONS,
+            store=True,
+        )
+        await gemini_service._log_usage(model, interaction)
+
+    reply_text = (interaction.output_text or "").strip() or "요청을 처리했습니다!"
+    return UnifiedReply(text=reply_text)
